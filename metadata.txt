@@ -1,0 +1,15 @@
+[general]
+name=GeoLABEL
+qgisMinimumVersion=3.0
+version=0.1.0
+author=Lucia Gordon
+email=luciagordon@g.harvard.edu
+description=Active learning for labeling multimodal remote sensing imagery
+about=Active learning for labeling multimodal remote sensing imagery
+tracker=https://github.com/lgordon99/geolabel/issues
+repository=https://github.com/lgordon99/geolabel
+category=Plugins
+icon=icon.png
+
+[python]
+pluginModule=geolabel
