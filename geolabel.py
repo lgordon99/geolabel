@@ -105,6 +105,23 @@ class GeoLABEL:
         self.patchify_button.setVisible(False)
         layout.addWidget(self.patchify_button)
 
+        # MODE
+        self.mode_container = QWidget()
+        mode_layout = QHBoxLayout(self.mode_container)
+        mode_layout.setContentsMargins(0, 0, 0, 0)
+        self.mode_label = QLabel('Mode:')
+        mode_layout.addWidget(self.mode_label)
+
+        self.mode_dropdown = QComboBox()
+        self.mode_dropdown.addItems(['Select...', 'Local', 'Remote'])
+        self.mode_dropdown.setCurrentIndex(0)
+        self.mode_dropdown.currentTextChanged.connect(self._on_mode_changed)
+        mode_layout.addWidget(self.mode_dropdown)
+        mode_layout.addStretch(1)
+
+        self.mode_container.setVisible(False)
+        layout.addWidget(self.mode_container)
+
         # START LABELING BUTTON
         self.start_labeling_button = QPushButton('Start labeling')
         self.start_labeling_button.clicked.connect(self._start_labeling)
@@ -287,13 +304,13 @@ class GeoLABEL:
         provider.addFeatures(features)
         
         # Save to GeoJSON
-        output_path = os.path.join(self.project_folder, f'{self.selected_tiff.name()}_patches.geojson')
+        self.patch_geojson_path = os.path.join(self.project_folder, f'{self.selected_tiff.name()}_patches.geojson')
         save_options = QgsVectorFileWriter.SaveVectorOptions()
         save_options.driverName = 'GeoJSON'
         save_options.fileEncoding = 'UTF-8'
         
-        QgsVectorFileWriter.writeAsVectorFormatV3(layer, output_path, QgsCoordinateTransformContext(), save_options)
-        layer = QgsVectorLayer(output_path, f'{self.selected_tiff.name()}_patches', 'ogr') # adds the layer to QGIS
+        QgsVectorFileWriter.writeAsVectorFormatV3(layer, self.patch_geojson_path, QgsCoordinateTransformContext(), save_options)
+        layer = QgsVectorLayer(self.patch_geojson_path, f'{self.selected_tiff.name()}_patches', 'ogr') # adds the layer to QGIS
         self.patches_layer = layer
         self._apply_patch_renderer()
 
@@ -306,7 +323,7 @@ class GeoLABEL:
         # self.interface.mapCanvas().setMapTool(self.identify_tool) # sets the identify tool as the active map tool so that the user can click on patches to select them
         
         self.patchify_button.setVisible(False)
-        self.start_labeling_button.setVisible(True)
+        self.mode_container.setVisible(True)
         self.patches_labeled_label.setText(f'Patches labeled: 0/{self.num_patches}')
         self.batch_label.setText(f'Batch {self.current_batch+1}/{self.num_batches}')
 
@@ -352,13 +369,24 @@ class GeoLABEL:
         
         return filtered_features
 
+    def _on_mode_changed(self, text):
+        self.mode = text
+        self.start_labeling_button.setVisible(True)
+
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
         self.batch_label.setVisible(True)
         self.patches_labeled_label.setVisible(True)
         self.labeling_instructions_label.setVisible(True)
         self.patch_table.setVisible(True)
+        self._start_docker_container()
         self._get_batch() # loads the first batch of patches to label
+    
+    def _start_docker_container(self):
+        # TODO: HERE
+        docker_command = ['docker', 'run', '-d', '-v', f'{self.project_folder}:/app', 'geolabel', 'tail', '-f', '/dev/null'] # starts a docker container that runs in the background from the geolabel image and keeps it running indefinitely
+        result = subprocess.run(docker_command, capture_output=True, text=True, check=True)
+        QgsMessageLog.logMessage(f'Docker container started with result: {result.stdout.strip()}', 'GeoLABEL')
     
     def _on_patch_label_changed(self, item):
         text = item.text().strip()
