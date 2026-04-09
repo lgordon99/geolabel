@@ -1,13 +1,19 @@
 # imports
-from qgis.core import QgsProject, QgsRasterLayer, QgsVectorLayer, QgsFeature, QgsGeometry, QgsRectangle, QgsFields, QgsField, QgsVectorFileWriter, QgsCoordinateTransformContext, QgsSymbol, QgsRendererCategory, QgsCategorizedSymbolRenderer, QgsMessageLog, QgsExpressionContextUtils, QgsProperty, QgsRuleBasedRenderer
+from qgis.core import QgsProject, QgsRasterLayer, QgsVectorLayer, QgsFeature, QgsGeometry, QgsRectangle, QgsFields, QgsField, QgsVectorFileWriter, QgsCoordinateTransformContext, QgsSymbol, QgsRendererCategory, QgsCategorizedSymbolRenderer, QgsMessageLog, QgsExpressionContextUtils, QgsProperty, QgsRuleBasedRenderer, QgsRasterRange
 from qgis.gui import QgsMapToolIdentifyFeature
 from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer
-from qgis.PyQt.QtGui import QIcon, QColor
-from qgis.PyQt.QtWidgets import QAction, QLabel, QVBoxLayout, QWidget, QDockWidget, QPushButton, QFileDialog, QComboBox, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractScrollArea
+from qgis.PyQt.QtGui import QIcon, QColor, QFontMetrics
+from qgis.PyQt.QtWidgets import QAction, QLabel, QVBoxLayout, QWidget, QDockWidget, QPushButton, QFileDialog, QComboBox, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractScrollArea, QGroupBox, QSizePolicy, QAbstractItemView, QCheckBox, QScrollArea, QApplication
+import json
 import math
 import os
 import random
 import rasterio
+import rasterio.features
+import rasterio.mask
+
+light_red = QColor(255, 200, 200)
+roi_prompt = 'Select a site if you want to draw a region of interest'
 
 class GeoLABEL:
     def __init__(self, interface):
@@ -57,29 +63,60 @@ class GeoLABEL:
         self.panel = QDockWidget('GeoLABEL', self.interface.mainWindow()) # creates a dockable panel with the title 'GeoLABEL' and sets the main window as its parent
         self.panel.setObjectName('GeoLABELDock')
         self.panel.setWindowIcon(QIcon(self.icon_path)) # sets the panel's icon to the plugin's icon
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
         container = QWidget() # creates a container widget to hold the panel's content
         layout = QVBoxLayout(container) # creates a vertical box layout and sets it as the layout for the container widget
         
         # PROJECT LABEL
         self.project_label = QLabel(f'Project: {self.project.baseName()}' if self.is_open_project else 'Open an existing QGIS project or save a new one to get started.') # creates a label to display the name of the currently open project, or a message prompting the user to open or save a project if no project is currently open
-        self.project_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.project_label)
 
         # FOLDER BUTTON
         self.folder_button = QPushButton(f'Folder: {self.project_folder}' if self.project_folder else 'Select project folder')
+        self.folder_button.setStyleSheet('text-align: left; padding: 5px;') # aligns the text to the left and adds some padding for better appearance
+        self.folder_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.folder_button.clicked.connect(self._select_folder)
         self.folder_button.setVisible(self.is_open_project) # shows the folder button if a project is open, hides it if no project is open
         layout.addWidget(self.folder_button)
 
-        # TIFF LABEL
-        self.tiff_label = QLabel('Select a TIFF layer to get started.' if self.are_tiff_layers else 'Add a TIFF layer to get started.')
-        self.tiff_label.setVisible(self.are_tiff_layers) # shows the TIFF label if there are TIFF layers in the project, hides it if there are no TIFF layers
-        layout.addWidget(self.tiff_label)
+        # LAYER GROUPS LABEL
+        self.layer_groups_label = QLabel('')
+        self.layer_groups_label.setVisible(False)
+        layout.addWidget(self.layer_groups_label)
 
-        # NO DATA VALUE LABEL
-        self.nan_label = QLabel()
-        self.nan_label.setVisible(False)
-        layout.addWidget(self.nan_label)
+        # SITES SECTION
+        self.sites_box = QGroupBox('Sites') 
+        self.sites_layout = QVBoxLayout(self.sites_box)
+        self.sites_box.setVisible(False)
+        layout.addWidget(self.sites_box)
+
+        self.tables_layout = QVBoxLayout()
+        self.sites_layout.addLayout(self.tables_layout)
+
+        self.sites_fix_label = QLabel('')
+        self.sites_fix_label.setWordWrap(True)
+        self.sites_layout.addWidget(self.sites_fix_label)
+        self.sites_fix_label.setVisible(False)
+
+        # SITES DROPDOWN
+        self.dropdown_container = QWidget()
+        self.dropdown_layout = QHBoxLayout(self.dropdown_container)
+        self.dropdown_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.sites_dropdown = QComboBox()
+        self.sites_dropdown.setStyleSheet('text-align: left; padding: 5px;') # aligns the text to the left and adds some padding for better appearance
+        self.sites_dropdown.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.sites_dropdown.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.dropdown_layout.addWidget(self.sites_dropdown)
+
+        self.roi_done_button = QPushButton('Crop TIFFs to ROIs')
+        self.roi_done_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.roi_done_button.clicked.connect(self._on_roi_done_clicked)
+        self.dropdown_layout.addWidget(self.roi_done_button)
+        self.dropdown_layout.addStretch()
+        self.dropdown_container.setVisible(False)
+        self.sites_layout.addWidget(self.dropdown_container)
 
         # PATCH SIZE SELECTION
         self.patch_size_container = QWidget()
@@ -91,19 +128,21 @@ class GeoLABEL:
         self.patch_size_dropdown = QComboBox()
         self.patch_size_dropdown.addItems(['64', '128', '256', '512', '1024'])
         self.patch_size_dropdown.setCurrentIndex(0)  # 64 selected by default
+        self.patch_size_dropdown.setSizeAdjustPolicy(QComboBox.AdjustToContents) # adjusts width to match the text length
+        self.patch_size_dropdown.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         patch_size_layout.addWidget(self.patch_size_dropdown)
 
         self.pixels_label = QLabel('pixels')
         patch_size_layout.addWidget(self.pixels_label)
 
-        self.patch_size_container.setVisible(False)
-        layout.addWidget(self.patch_size_container)
-
         # PATCHIFY BUTTON
         self.patchify_button = QPushButton('Patchify')
         self.patchify_button.clicked.connect(self._patchify)
         self.patchify_button.setVisible(False)
-        layout.addWidget(self.patchify_button)
+        patch_size_layout.addWidget(self.patchify_button)
+        patch_size_layout.addStretch()
+        self.patch_size_container.setVisible(False)
+        layout.addWidget(self.patch_size_container)
 
         # MODE
         self.mode_container = QWidget()
@@ -157,13 +196,16 @@ class GeoLABEL:
         layout.addWidget(self.patch_table)
         
         layout.addStretch(1) # adds a stretchable space at the bottom of the layout to push the content to the top
-
-        self.panel.setWidget(container) # sets the container widget as the main content of the panel
+        scroll.setWidget(container) # sets the container widget as the main content of the scroll area
+        self.panel.setWidget(scroll) # sets the container widget as the main content of the panel
         self.panel.visibilityChanged.connect(self._sync_action_state) # connects the panel's visibility to the icon's checked state so that they stay in sync
         self.interface.addDockWidget(Qt.RightDockWidgetArea, self.panel) # adds the panel to the right side of the interface
         
         # EVENTS
-        self.project.projectSaved.connect(self._on_project_loaded) # connects the project's saved signal to the method that updates the project label
+        if self.is_open_project:
+            self._on_project_loaded() # if a project is already open when the plugin is loaded, calls the method to update the project label and related UI elements accordingly
+        
+        # self.project.projectSaved.connect(self._on_project_loaded) # connects the project's saved signal to the method that updates the project label
         self.project.readProject.connect(self._on_project_loaded) # connects the project's read signal to the method that updates the project label
         self.project.cleared.connect(self._on_project_cleared) # connects the project's cleared signal to the method that updates the project label
         self.project.layersAdded.connect(self._on_layer_added) # connects the project's layersAdded signal to update when new layers are added
@@ -174,28 +216,117 @@ class GeoLABEL:
         if self.icon:
             self.icon.setChecked(visible)
 
-    def _on_project_loaded(self):
+    def _on_project_loaded(self):        
         self.is_open_project = True
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
         self.project_label.setText(f'Project: {self.project.baseName()}')
         self.folder_button.setText(f'Folder: {self.project_folder}' if self.project_folder else 'Select project folder') # updates the folder button text with the saved folder path or prompts to select a folder if no path is saved
+        self.folder_button.adjustSize()
         self.folder_button.setVisible(True) # shows the folder button when a project is loaded
         self.are_tiff_layers = self._are_tiff_layers()
-        self.tiff_label.setText('Select a TIFF layer to get started.' if self.are_tiff_layers else 'Add a TIFF layer to get started.')
         
         if self.project_folder:
-            self.tiff_label.setVisible(True)
+            # Clear old widgets from the layout before rebuilding to prevent duplicates and crashes
+            while self.tables_layout.count():
+                child = self.tables_layout.takeAt(0)
+                if child.widget():
+                    child.widget().deleteLater()
+
+            # CREATE SITES TABLES
+            self.num_sites = len(self.project.layerTreeRoot().findGroups()) if self.project.layerTreeRoot() else 0
+            self.sites = [group.name() for group in self.project.layerTreeRoot().findGroups()] if self.project.layerTreeRoot() else []
+
+            if self.num_sites == 0:
+                self.layer_groups_label.setText('Create a layer group for each site and add the corresponding TIFF(s).')
+            elif self.num_sites == 1:
+                self.layer_groups_label.setText(f'{self.num_sites} site: {self.sites[0]}')
+            elif self.num_sites > 1:
+                self.layer_groups_label.setText(f'{self.num_sites} sites: {", ".join(self.sites)}')
+
+            self.layer_groups_label.setVisible(True)
+            self.tiffs = {}
+            self.site_tables = {}
+            self.selected_bands = {}
+        
+            for group in self.project.layerTreeRoot().findGroups():
+                site = group.name()
+                self.tiffs[site] = []
+                self.selected_bands[site] = {}
+                self.tables_layout.addWidget(QLabel(site))
+                site_table = QTableWidget()
+                headers = ['TIFF name', 'Bands', 'Resolution (m)', 'NaN value', 'Rows', 'Columns']
+                site_table.setColumnCount(len(headers))
+                site_table.setHorizontalHeaderLabels(headers)
+                site_table.verticalHeader().setVisible(False) # hides the vertical header (row numbers) of the table
+                site_table.cellClicked.connect(lambda row, col, table=site_table, site=site: self._on_site_table_cell_clicked(row, col, table, site))
+                site_table.cellChanged.connect(lambda row, col, table=site_table, site=site: self._on_site_table_cell_changed(row, col, table, site))
+                site_table.blockSignals(True)
+
+                for layer_node in group.findLayers():
+                    layer = layer_node.layer()
+
+                    if isinstance(layer, QgsRasterLayer):
+                        if layer.source().lower().endswith(('.tif', '.tiff')):
+                            self.tiffs[site].append(layer)
+                            provider = layer.dataProvider()
+                            tiff_name = layer.name()
+                            num_bands = layer.bandCount()
+                            resolution = str(round(layer.rasterUnitsPerPixelX(), 2))
+                            nan_value = int(provider.sourceNoDataValue(1)) if provider.sourceHasNoDataValue(1) else 'None'
+                            
+                            if nan_value != 'None':
+                                provider.setUseSourceNoDataValue(1, True)
+                                provider.setUserNoDataValue(1, [QgsRasterRange(nan_value, nan_value)])
+                                layer.triggerRepaint()
+                            
+                            rows = layer.height()
+                            cols = layer.width()
+
+                            row = site_table.rowCount()
+                            site_table.insertRow(row)
+                            site_table.setItem(row, 0, QTableWidgetItem(tiff_name))
+                            site_table.setCellWidget(row, 1, self._make_bands_checkboxes(site, tiff_name, row, num_bands)) # creates a cell widget with checkboxes for each band in the TIFF layer
+                            site_table.setItem(row, 2, QTableWidgetItem(resolution))
+                            site_table.setItem(row, 3, QTableWidgetItem(str(nan_value)))
+                            site_table.setItem(row, 4, QTableWidgetItem(str(rows)))
+                            site_table.setItem(row, 5, QTableWidgetItem(str(cols)))
+        
+                site_table.resizeRowsToContents()
+                site_table.resizeColumnsToContents()
+                site_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                site_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                site_table.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+                table_width = site_table.verticalHeader().width() + site_table.horizontalHeader().length() + 2 * site_table.frameWidth()
+                table_height = site_table.verticalHeader().length() + site_table.horizontalHeader().height() + 2 * site_table.frameWidth()
+                
+                for r in range(site_table.rowCount()):
+                    for c in range(site_table.columnCount()):
+                        item = site_table.item(r, c)
+                        
+                        if item is not None:
+                            item.setTextAlignment(Qt.AlignCenter)
+                            item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # makes all cells read-only
+
+                site_table.setFixedSize(table_width, table_height)
+                self.site_tables[site] = site_table
+                self.tables_layout.addWidget(site_table)
+                        
+            self.sites_box.setVisible(True)
+            self.tiffs_missing_nan = {site: [[i, tiff.name()] for i, tiff in enumerate(self.tiffs[site]) if not tiff.dataProvider().sourceHasNoDataValue(1)] for site in self.sites}
+            self.sites_fix_label.setVisible(True)
         
         if self.are_tiff_layers:
             self._zoom_to_first_tiff()
-
+        
+        self._check_tiffs_no_data()
+    
     def _on_project_cleared(self):
         self.is_open_project = False
         self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
         self.folder_button.setVisible(False) # shows the folder button when a project is loaded
         self.folder_button.setText('Select project folder') # resets the folder button text when the project is cleared
-        self.tiff_label.setVisible(False)
-        self.nan_label.setVisible(False)
+        self.layer_groups_label.setVisible(False)
         self.patch_size_container.setVisible(False)
         self.patchify_button.setVisible(False)
     
@@ -205,7 +336,214 @@ class GeoLABEL:
         if self.project_folder:
             self.folder_button.setText(f'Folder: {self.project_folder}') # updates the folder path label with the selected folder path
             self.project.writeEntry('GeoLABEL', 'project_folder', self.project_folder) # saves the folder path to the project settings
-            self.tiff_label.setVisible(True)
+            self.layer_groups_label.setVisible(False)
+    
+    def _make_bands_checkboxes(self, site, tiff_name, row, band_count):
+        container = QWidget()
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(4, 0, 4, 0)
+        layout.setSpacing(6)
+
+        self.selected_bands[site][tiff_name] = list(range(1, band_count + 1)) # default: all bands selected
+
+        for band in range(1, band_count + 1):
+            cb = QCheckBox(str(band))  # label is band number
+            cb.setChecked(True)
+            cb.stateChanged.connect(lambda state, site=site, tiff_name=tiff_name, band=band: self._on_band_checkbox_changed(site, tiff_name, band, state))
+            layout.addWidget(cb)
+
+        layout.addStretch(1)
+
+        return container
+
+    def _on_band_checkbox_changed(self, site, tiff_name, band, state):
+        current = set(self.selected_bands[site][tiff_name])
+
+        if state == Qt.Checked:
+            current.add(band)
+        else:
+            current.discard(band)
+
+        self.selected_bands[site][tiff_name] = sorted(current)
+
+    def _check_tiffs_no_data(self):
+        for site in self.sites:
+            if len(self.tiffs_missing_nan[site]) > 0:
+                for i, tiff in enumerate(self.tiffs[site]):
+                    if tiff.name() in [tiff_name for _, tiff_name in self.tiffs_missing_nan[site]]:
+                        with rasterio.open(tiff.source()) as src:
+                            rec_val = src.read(1, window=rasterio.windows.Window(0, 0, 1, 1))[0, 0]
+
+                        # min_value = float('inf')
+                        # max_value = float('-inf')
+                    
+                        # # Get min and max across all bands using QGIS provider statistics
+                        # for band in range(1, tiff.bandCount()+1):
+                        #     stats = tiff.dataProvider().bandStatistics(band)
+
+                        #     if stats.minimumValue < min_value:
+                        #         min_value = stats.minimumValue
+                        #     if stats.maximumValue > max_value:
+                        #         max_value = stats.maximumValue
+
+                        self.sites_fix_label.setText(f'{tiff.name()} does not have a defined no data value. Enter a no data value to continue. Recommended: {rec_val}.')
+                        self.sites_fix_label.setVisible(True)
+                        table = self.site_tables[site]
+                        cell = table.item(i, 3)
+                        cell.setBackground(light_red)
+                        cell.setFlags(cell.flags() | Qt.ItemIsEditable)
+                        table.blockSignals(False)
+                        QTimer.singleShot(100, lambda: (table.activateWindow(), table.setFocus(), table.setCurrentItem(cell)))
+                        return
+
+        self.sites_fix_label.setVisible(False)
+        self.sites_dropdown.clear()
+        self.sites_dropdown.addItem(roi_prompt)
+        self.sites_dropdown.addItems(self.sites)
+        self.sites_dropdown.setCurrentIndex(0)
+        fm = QFontMetrics(self.sites_dropdown.font())
+        texts = [roi_prompt, *self.sites]
+        popup_width = max(fm.horizontalAdvance(t) for t in texts) + 35
+        self.sites_dropdown.setMinimumWidth(popup_width)
+        self.sites_dropdown.setMaximumWidth(popup_width)
+        self.sites_dropdown.view().setMinimumWidth(popup_width)
+        self.sites_dropdown.currentTextChanged.connect(self._on_site_selected)
+        self.dropdown_container.setVisible(True)
+        self.patch_size_container.setVisible(True)
+        self.patchify_button.setVisible(True)
+
+    def _on_site_table_cell_changed(self, row, column, table, site):
+        table.blockSignals(True)
+        item = table.item(row, column)
+        value = item.text()
+
+        if not float(value).is_integer():
+            item.setText('None')
+            table.blockSignals(False)  # Unblock signals after reverting
+            return
+
+        value = int(float(value))
+        tiff_layer = self.tiffs[site][row]
+
+        with rasterio.open(tiff_layer.source(), 'r+') as src:
+            src.nodata = value
+        
+        provider = tiff_layer.dataProvider()
+
+        for band in range(1, provider.bandCount() + 1):
+            provider.setUseSourceNoDataValue(band, True)
+            provider.setUserNoDataValue(band, [QgsRasterRange(value, value)])
+
+        tiff_layer.dataProvider().reloadData()
+        tiff_layer.triggerRepaint()
+        self.interface.mapCanvas().refresh()
+        item.setBackground(Qt.white)  # reset background color after editing
+        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        table.clearSelection()
+        self.tiffs_missing_nan[site] = [entry for entry in self.tiffs_missing_nan[site] if entry[0] != row] # removes the TIFF from the list of TIFFs missing no data values for that site
+        self._check_tiffs_no_data()
+        QgsMessageLog.logMessage(f'Cell changed at row {row}, column {column}: {item.text()}', 'GeoLABEL')
+
+    def _on_site_selected(self, site):
+        if site == roi_prompt:
+            return
+        
+        root = self.project.layerTreeRoot()
+        group = root.findGroup(site)
+        canvas = self.interface.mapCanvas()
+        rect = QgsRectangle()
+        rect.setMinimal()
+
+        for tree_layer in group.findLayers():
+            l = tree_layer.layer()
+            extent = canvas.mapSettings().layerExtentToOutputExtent(l, l.extent())
+            rect.combineExtentWith(extent)
+
+        canvas.setExtent(rect)
+        canvas.refresh()
+
+        site_folder = os.path.join(self.project_folder, site)
+        os.makedirs(site_folder, exist_ok=True)
+        roi_file_name = f'{site}_ROI'
+        roi_exists = False
+
+        for tree_layer in group.findLayers():
+            if tree_layer.layer().name() == roi_file_name:
+                roi_exists = True
+                layer = tree_layer.layer()
+                break
+
+        if roi_exists:
+            self.interface.setActiveLayer(layer)
+            self.interface.layerTreeView().setCurrentLayer(layer)
+            layer.startEditing()
+            QTimer.singleShot(100, lambda: self.interface.actionVertexTool().trigger())
+        else:
+            roi_path = os.path.join(site_folder, f'{roi_file_name}.geojson')
+            mem = QgsVectorLayer(f'Polygon?crs={self.project.crs().authid()}', roi_file_name, 'memory')
+            provider = mem.dataProvider()
+            provider.addAttributes([QgsField('id', QMetaType.Type.Int)])
+            mem.updateFields()
+            polygon_feature = QgsFeature(mem.fields())
+            polygon_feature.setGeometry(QgsGeometry.fromWkt('POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))')) # placeholder geometry, user will edit this to draw the actual ROI
+            provider.addFeature(polygon_feature)
+            save_options = QgsVectorFileWriter.SaveVectorOptions()
+            save_options.driverName = 'GeoJSON'
+            save_options.fileEncoding = 'UTF-8'
+            QgsVectorFileWriter.writeAsVectorFormatV3(mem, roi_path, QgsCoordinateTransformContext(), save_options)
+            layer = QgsVectorLayer(f'{roi_path}|geometrytype=Polygon', roi_file_name, 'ogr')
+            self.project.addMapLayer(layer, False)
+            group.addLayer(layer)
+            self.interface.setActiveLayer(layer)
+            self.interface.layerTreeView().setCurrentLayer(layer)
+            layer.startEditing()
+
+            for f in layer.getFeatures():
+                layer.deleteFeature(f.id())
+
+            QTimer.singleShot(100, lambda: self.interface.actionAddFeature().trigger())
+
+    def _on_roi_done_clicked(self):
+        # Save and stop editing any open ROI layers first
+        for layer in self.project.mapLayers().values():
+            if layer.name().endswith('_ROI') and layer.isEditable():
+                layer.commitChanges()
+        
+        for site in self.sites:            
+            QgsMessageLog.logMessage(f'Processing site: {site}', 'GeoLABEL')
+            group = self.project.layerTreeRoot().findGroup(site)
+            roi_layer = None
+
+            for tree_layer in group.findLayers():
+                if tree_layer.layer().name() == f'{site}_ROI':
+                    roi_layer = tree_layer.layer()
+                    break
+            
+            if not roi_layer:
+                continue
+
+            polygon = json.loads(next(roi_layer.getFeatures()).geometry().asJson())
+
+            for tiff_layer in self.tiffs[site]:
+                QgsMessageLog.logMessage(f'Applying ROI mask to TIFF layer: {tiff_layer.name()}', 'GeoLABEL')
+                path = tiff_layer.source()
+
+                with rasterio.open(path, 'r+') as src:
+                    for _, window in src.block_windows(1):
+                        data = src.read(window=window)
+                        mask = rasterio.features.geometry_mask([polygon], out_shape=(window.height, window.width), transform=src.window_transform(window), invert=False)
+
+                        for band in range(src.count):
+                            data[band][mask] = src.nodata
+                        
+                        src.write(data, window=window)
+                    # out_image, _ = rasterio.mask.mask(dataset=src, shapes=[polygon], crop=False, filled=True, nodata=src.nodata)
+                    # src.write(out_image)
+                
+                tiff_layer.dataProvider().reloadData()
+                tiff_layer.triggerRepaint()
+        
+        self.interface.mapCanvas().refresh()
 
     def _are_tiff_layers(self):
         layers = self.project.mapLayers() # gets all the layers in the currently open project
@@ -224,12 +562,12 @@ class GeoLABEL:
     def _on_layer_added(self):
         self.are_tiff_layers = self._are_tiff_layers()
 
-        if not self.selected_tiff:
-            self.tiff_label.setText('Select a TIFF layer to get started.' if self.are_tiff_layers else 'Add a TIFF layer to get started.')
+        # if not self.selected_tiff:
+        #     self.tiff_label.setText('Select a TIFF layer to get started.' if self.are_tiff_layers else 'Add a TIFF layer to get started.')
 
     def _on_layer_removed(self):
         self.are_tiff_layers = self._are_tiff_layers()
-        self.tiff_label.setText('Select a TIFF layer to get started.' if self.are_tiff_layers else 'Add a TIFF layer to get started.')
+        # self.tiff_label.setText('Select a TIFF layer to get started.' if self.are_tiff_layers else 'Add a TIFF layer to get started.')
     
     def _on_layer_selected(self):
         selected_layers = self.interface.layerTreeView().selectedLayers() # gets the currently selected layers in the layer tree
@@ -239,13 +577,11 @@ class GeoLABEL:
 
             if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')): # checks if the selected layer is a raster layer with a .tif or .tiff extension
                 self.selected_tiff = layer
-                self.tiff_label.setText(f'Selected TIFF: {self.selected_tiff.name()}')
+                # self.tiff_label.setText(f'Selected TIFF: {self.selected_tiff.name()}')
                 provider = layer.dataProvider()
 
                 if provider.sourceHasNoDataValue(1): # checks if the layer has a defined no data value for the first band
                     self.nan_value = provider.sourceNoDataValue(1)
-                    self.nan_label.setText(f'No data value: {self.nan_value}') # gets the no data value for the first band
-                    self.nan_label.setVisible(True)
                     self.patch_size_container.setVisible(True)
                     self.patchify_button.setVisible(True)
     
@@ -438,7 +774,7 @@ class GeoLABEL:
         if label_value == 1:
             bg = QColor(200, 255, 200)   # light green
         elif label_value == -1:
-            bg = QColor(255, 200, 200)   # light red
+            bg = light_red   # light red
         else:
             bg = QColor(255, 255, 255)   # unlabeled/default
         
@@ -532,6 +868,13 @@ class GeoLABEL:
             self.patches_layer.triggerRepaint()
 
     def unload(self): # called when the plugin is unloaded (e.g., when QGIS is closed or the plugin is disabled)
+        # self.project.projectSaved.disconnect(self._on_project_loaded)
+        # self.project.readProject.disconnect(self._on_project_loaded)
+        # self.project.cleared.disconnect(self._on_project_cleared)
+        # self.project.layersAdded.disconnect(self._on_layer_added)
+        # self.project.layersRemoved.disconnect(self._on_layer_removed)
+        # self.interface.layerTreeView().currentLayerChanged.disconnect(self._on_layer_selected)
+
         if self.panel:
             self.interface.removeDockWidget(self.panel) # removes the panel from the interface
             self.panel.deleteLater() # deletes the panel widget to free up resources
