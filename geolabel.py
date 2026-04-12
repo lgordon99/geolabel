@@ -120,6 +120,13 @@ class GeoLABEL:
         self.sites_layout.addWidget(self.sites_fix_label)
         self.sites_fix_label.setVisible(False)
 
+        # SETUP SECTION
+        self.setup_section = QGroupBox('Setup')
+        self.setup_section.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
+        self.setup_layout = QVBoxLayout(self.setup_section)
+        self.setup_section.setVisible(False)
+        layout.addWidget(self.setup_section)
+
         # SITES DROPDOWN
         self.dropdown_container = QWidget()
         self.dropdown_layout = QHBoxLayout(self.dropdown_container)
@@ -137,7 +144,7 @@ class GeoLABEL:
         self.dropdown_layout.addWidget(self.roi_done_button)
         self.dropdown_layout.addStretch()
         self.dropdown_container.setVisible(False)
-        self.sites_layout.addWidget(self.dropdown_container)
+        self.setup_layout.addWidget(self.dropdown_container)
 
         # PATCH SIZE SELECTION
         self.patch_size_container = QWidget()
@@ -161,7 +168,7 @@ class GeoLABEL:
         self.patchify_button.setVisible(False)
         patch_size_layout.addWidget(self.patchify_button)
         self.patch_size_container.setVisible(False)
-        layout.addWidget(self.patch_size_container)
+        self.setup_layout.addWidget(self.patch_size_container)
 
         # PATCH SIZE ERROR MESSAGE
         self.patch_size_error = QLabel('')
@@ -185,29 +192,36 @@ class GeoLABEL:
         mode_layout.addStretch(1)
 
         self.mode_container.setVisible(False)
-        layout.addWidget(self.mode_container)
+        self.setup_layout.addWidget(self.mode_container)
+
+        # LABELING SECTION
+        self.labeling_section = QGroupBox('Labeling')
+        self.labeling_section.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
+        self.labeling_layout = QVBoxLayout(self.labeling_section)
+        self.labeling_section.setVisible(False)
+        layout.addWidget(self.labeling_section)
 
         # START LABELING BUTTON
         self.start_labeling_button = QPushButton('Start labeling')
         self.start_labeling_button.clicked.connect(self._start_labeling)
         self.start_labeling_button.setVisible(False)
-        layout.addWidget(self.start_labeling_button)
+        self.labeling_layout.addWidget(self.start_labeling_button)
 
         # LABELING INSTRUCTIONS LABEL
         self.labeling_instructions_label = QLabel('Label patches by entering values in the "Label" column below: 1 for positive and -1 for negative. 0 means unlabeled.')
         self.labeling_instructions_label.setWordWrap(True)
         self.labeling_instructions_label.setVisible(False)
-        layout.addWidget(self.labeling_instructions_label)
+        self.labeling_layout.addWidget(self.labeling_instructions_label)
 
         # PATCHES LABELED LABEL
         self.patches_labeled_label = QLabel(f'Patches labeled: {len(self.patches_labeled)}/{self.num_patches}')
         self.patches_labeled_label.setVisible(False)
-        layout.addWidget(self.patches_labeled_label)
+        self.labeling_layout.addWidget(self.patches_labeled_label)
 
         # BATCH LABEL
         self.batch_label = QLabel(f'Batch {self.current_batch+1}/{self.num_batches}')
         self.batch_label.setVisible(False)
-        layout.addWidget(self.batch_label)
+        self.labeling_layout.addWidget(self.batch_label)
 
         # PATCH LABELS TABLE
         self.patch_table = QTableWidget()
@@ -219,7 +233,7 @@ class GeoLABEL:
         self.patch_table.setVisible(False)
         self.patch_table.itemChanged.connect(self._on_patch_label_changed)
         self.patch_table.itemClicked.connect(self._on_patch_cell_clicked)
-        layout.addWidget(self.patch_table)
+        self.labeling_layout.addWidget(self.patch_table)
         
         layout.addStretch(1) # adds a stretchable space at the bottom of the layout to push the content to the top
         scroll.setWidget(container) # sets the container widget as the main content of the scroll area
@@ -399,9 +413,11 @@ class GeoLABEL:
         if self._are_tiff_layers():
             self.sites_box.setVisible(True)
             self.sites_box.adjustSize()
+            self.setup_section.setVisible(True)
             self._check_tiffs_no_data()
         else:
             self.sites_box.setVisible(False)
+            self.setup_section.setVisible(False)
             self.layer_groups_label.setText('Create a layer group for each site and add the corresponding TIFF(s).')
             self.patch_size_container.setVisible(False)
     
@@ -837,6 +853,7 @@ class GeoLABEL:
         return filtered_features
 
     def _populate_patch_table(self):
+        self.labeling_section.adjustSize()
         self.num_patches = len(self.patches)  # stores the number of patches generated
         self.num_batches = math.ceil(self.num_patches / 8) # batch size 8
         QgsMessageLog.logMessage(f'Total patches generated across all sites: {self.num_patches}', 'GeoLABEL')
@@ -876,6 +893,7 @@ class GeoLABEL:
     def _on_mode_changed(self, text):
         self.mode = text
         self.start_labeling_button.setVisible(True)
+        self.labeling_section.setVisible(True)
 
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
