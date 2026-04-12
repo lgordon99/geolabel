@@ -1,7 +1,7 @@
 # imports
 from qgis.core import QgsProject, QgsRasterLayer, QgsVectorLayer, QgsFeature, QgsGeometry, QgsRectangle, QgsFields, QgsField, QgsVectorFileWriter, QgsCoordinateTransformContext, QgsSymbol, QgsRendererCategory, QgsCategorizedSymbolRenderer, QgsMessageLog, QgsExpressionContextUtils, QgsProperty, QgsRuleBasedRenderer, QgsRasterRange, QgsLayerTreeGroup
 from qgis.gui import QgsMapToolIdentifyFeature
-from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer, QEvent
+from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer, QEvent, QObject
 from qgis.PyQt.QtGui import QIcon, QColor, QFontMetrics
 from qgis.PyQt.QtWidgets import QAction, QLabel, QVBoxLayout, QWidget, QDockWidget, QPushButton, QFileDialog, QComboBox, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractScrollArea, QGroupBox, QSizePolicy, QAbstractItemView, QCheckBox, QScrollArea, QApplication, QLineEdit
 from rasterio.windows import get_data_window
@@ -12,6 +12,7 @@ import os
 import random
 import rasterio
 import rasterio.features
+import shutil
 import subprocess
 
 light_red = QColor(255, 200, 200)
@@ -32,6 +33,16 @@ class FocusLineEdit(QLineEdit):
 
         self.setFocus(Qt.MouseFocusReason)
 
+class _ResizeFilter(QObject):
+    def __init__(self, on_resize):
+        super().__init__()
+        self._on_resize = on_resize
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize:
+            self._on_resize()
+        return False
+
 class GeoLABEL:
     def __init__(self, interface):
         self.interface = interface
@@ -39,14 +50,12 @@ class GeoLABEL:
         self.project = QgsProject.instance() # gets the currently active project in QGIS
         self.is_open_project = bool(self.project.fileName()) # returns True if a project is currently open (i.e., if the project has a file name), otherwise returns False
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
-        # self.are_tiff_layers = self._are_tiff_layers()
-        self.selected_tiff = None
         self.num_patches = 0
         self.num_batches = 0
-        self.patches_labeled = []
         self.current_batch = 0
         self.icon = None
         self.panel = None
+        self.docker_path = 'docker' if shutil.which('docker') else '/Applications/Docker.app/Contents/Resources/bin/docker' # adds compatibility for macOS
 
     def initGui(self): # called when the plugin is loaded
         # Remove any leftover actions/docks from previous reloads
@@ -153,8 +162,7 @@ class GeoLABEL:
         self.patch_size_label = QLabel('Patch size:')
         patch_size_layout.addWidget(self.patch_size_label)
 
-        patch_size = QgsExpressionContextUtils.projectScope(self.project).variable('patch_size')
-        self.patch_size_input = FocusLineEdit(patch_size if patch_size else '')
+        self.patch_size_input = FocusLineEdit('')
         self.patch_size_input.setFixedWidth(40)
         self.patch_size_input.setFocusPolicy(Qt.StrongFocus)
         patch_size_layout.addWidget(self.patch_size_input)
@@ -196,7 +204,7 @@ class GeoLABEL:
 
         # LABELING SECTION
         self.labeling_section = QGroupBox('Labeling')
-        self.labeling_section.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
+        self.labeling_section.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         self.labeling_layout = QVBoxLayout(self.labeling_section)
         self.labeling_section.setVisible(False)
         layout.addWidget(self.labeling_section)
@@ -208,20 +216,14 @@ class GeoLABEL:
         self.labeling_layout.addWidget(self.start_labeling_button)
 
         # LABELING INSTRUCTIONS LABEL
-        self.labeling_instructions_label = QLabel('Label patches by entering values in the "Label" column below: 1 for positive and -1 for negative. 0 means unlabeled.')
-        self.labeling_instructions_label.setWordWrap(True)
+        self.labeling_instructions_label = QLabel('Instructions: Label patches by entering values in the "Label" column below<br><span style="color: green;"><b>1 &harr; positive</b></span>, <span style="color: red;"><b>-1 &harr; negative</b></span>, <span style="color: gray;"><b>0 &harr; unlabeled</b></span>')
         self.labeling_instructions_label.setVisible(False)
         self.labeling_layout.addWidget(self.labeling_instructions_label)
 
-        # PATCHES LABELED LABEL
-        self.patches_labeled_label = QLabel(f'Patches labeled: {len(self.patches_labeled)}/{self.num_patches}')
-        self.patches_labeled_label.setVisible(False)
-        self.labeling_layout.addWidget(self.patches_labeled_label)
-
-        # BATCH LABEL
-        self.batch_label = QLabel(f'Batch {self.current_batch+1}/{self.num_batches}')
-        self.batch_label.setVisible(False)
-        self.labeling_layout.addWidget(self.batch_label)
+        # PROGRESS LABEL
+        self.progress_label = QLabel('')
+        self.progress_label.setVisible(False)
+        self.labeling_layout.addWidget(self.progress_label)
 
         # PATCH LABELS TABLE
         self.patch_table = QTableWidget()
@@ -254,7 +256,7 @@ class GeoLABEL:
         self.tree_model.rowsInserted.connect(self._on_layer_moved)
         self.tree_model.rowsRemoved.connect(self._on_layer_moved)
         self.tree_model.dataChanged.connect(self._on_tree_data_changed)
-        self.panel.installEventFilter(self)
+        self.panel.installEventFilter(_ResizeFilter(self._update_patches_table_max_height))
         self._update_patches_table_max_height()
     
     def eventFilter(self, obj, event):
@@ -294,6 +296,22 @@ class GeoLABEL:
         self.folder_button.setText(f'Folder: {self.project_folder}' if self.project_folder else 'Select project folder') # updates the folder button text with the saved folder path or prompts to select a folder if no path is saved
         self.folder_button.adjustSize()
         self.folder_button.setVisible(True) # shows the folder button when a project is loaded
+        patch_size = QgsExpressionContextUtils.projectScope(self.project).variable('patch_size')
+        mode = QgsExpressionContextUtils.projectScope(self.project).variable('mode')
+        patches_labeled = self.project.readEntry('GeoLABEL', 'patches_labeled', '[]')[0]
+        
+        if patch_size:
+            self.patch_size = patch_size
+            self.patch_size_input.setText(patch_size)
+        
+        if mode:
+            self.mode = mode
+            self.mode_dropdown.setCurrentIndex(self.mode_dropdown.findText(mode))
+        
+        try:
+            self.patches_labeled = json.loads(patches_labeled)
+        except json.JSONDecodeError:
+            self.patches_labeled = []
 
         if self.project_folder:            
             self.num_sites = len(self.project.layerTreeRoot().findGroups()) if self.project.layerTreeRoot() else 0
@@ -524,7 +542,8 @@ class GeoLABEL:
             for layer in self.project.mapLayers().values():
                 if isinstance(layer, QgsVectorLayer) and layer.name().endswith('_patches'):
                     self.patches.extend(layer.getFeatures())
-            
+
+            self.patch_ids = [feature['patch_id'] for feature in self.patches]
             self._populate_patch_table()
 
     def _on_site_table_cell_changed(self, row, column, table, site):
@@ -824,6 +843,8 @@ class GeoLABEL:
         # self.identify_tool = QgsMapToolIdentifyFeature(self.interface.mapCanvas(), self.patches_layer) # creates a map tool that allows the user to click on patches in the map canvas to select them
         # self.identify_tool.featureIdentified.connect(self._on_patch_selected) # connects the featureIdentified signal of the identify tool to the method that handles patch selection
         # self.interface.mapCanvas().setMapTool(self.identify_tool) # sets the identify tool as the active map tool so that the user can click on patches to select them
+        self.patch_ids = [feature['patch_id'] for feature in self.patches] # stores the list of patch IDs for easy reference when updating labels based on user input in the table
+        QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patches)}', 'GeoLABEL')
         self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
     
     def _remove_no_data_patches(self, site, features):
@@ -861,13 +882,12 @@ class GeoLABEL:
 
         self.patchify_button.setVisible(False)
         self.mode_container.setVisible(True)
-        self.patches_labeled_label.setText(f'Patches labeled: 0/{self.num_patches}')
-        self.batch_label.setText(f'Batch {self.current_batch+1}/{self.num_batches}')
-
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {len(self.patches_labeled)}/{self.num_patches}')
         self.patch_table.blockSignals(True)  # Block signals to prevent triggering itemChanged when populating the table
         self.patch_table.setRowCount(self.num_patches)
         self.patch_id_to_fid = {} # dictionary to map patch_id to feature internal ID for easy updates later
         QgsMessageLog.logMessage(f'Populating patch table with {len(self.patches)} patches', 'GeoLABEL')
+
         for row, patch in enumerate(self.patches):
             patch_id = patch['patch_id']
             label = patch['label']
@@ -882,34 +902,44 @@ class GeoLABEL:
         
         self.patch_table.blockSignals(False)  # Unblock signals after populating the table
         self.patch_table.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Expanding)
-        self.patch_table.resizeColumnsToContents()         # Shrink table to content width
+        self.patch_table.resizeColumnsToContents() # Shrink table to content width
         total_width = self.patch_table.verticalHeader().width()
         total_width += self.patch_table.horizontalHeader().length()
         total_width += self.patch_table.frameWidth() * 2
         total_width += self.patch_table.verticalScrollBar().sizeHint().width()
         self.patch_table.setFixedWidth(total_width)
         self._update_patches_table_max_height() # Adjust the maximum height of the patch table based on the number of patches and available space in the panel
+        self.labeling_section.adjustSize()
 
     def _on_mode_changed(self, text):
         self.mode = text
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', str(self.mode))
         self.start_labeling_button.setVisible(True)
         self.labeling_section.setVisible(True)
 
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
-        self.batch_label.setVisible(True)
-        self.patches_labeled_label.setVisible(True)
+        self.progress_label.setVisible(True)
         self.labeling_instructions_label.setVisible(True)
         self.patch_table.setVisible(True)
-        # self._start_docker_container()
+        self._start_docker_container()
         # self._get_batch() # loads the first batch of patches to label
     
     def _start_docker_container(self):
-        # TODO: HERE
-        docker_command = ['docker', 'run', '-d', '-v', f'{self.project_folder}:/app', 'geolabel', 'tail', '-f', '/dev/null'] # starts a docker container that runs in the background from the geolabel image and keeps it running indefinitely
-        result = subprocess.run(docker_command, capture_output=True, text=True, check=True)
-        QgsMessageLog.logMessage(f'Docker container started with result: {result.stdout.strip()}', 'GeoLABEL')
+        self._stop_geolabel_containers()
+        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel', '-v', f'{self.project_folder}:/app', 'geolabel', 'tail', '-f', '/dev/null'] # starts a docker container that runs in the background from the geolabel image and keeps it running indefinitely
+        result = subprocess.run(docker_run_command, capture_output=True, text=True, check=True)
+        QgsMessageLog.logMessage(f'Docker container started with ID {result.stdout.strip()}', 'GeoLABEL')
     
+    def _stop_geolabel_containers(self):
+        docker_check_running_command = [self.docker_path, 'ps', '-q', '-f', 'name=geolabel'] # checks if any docker containers with 'geolabel' in their name are currently running
+        result = subprocess.run(docker_check_running_command, capture_output=True, text=True, check=True)
+
+        if result.stdout.strip():  # if there is any output, it means there are running containers with 'geolabel' in their name
+            QgsMessageLog.logMessage('Stopping existing GeoLABEL Docker container(s)...', 'GeoLABEL')
+            docker_command = [self.docker_path, 'rm', '-f', 'geolabel'] 
+            subprocess.run(docker_command, capture_output=True, text=True, check=True)
+
     def _on_patch_label_changed(self, item):
         text = item.text().strip()
         valid_values = ['-1', '0', '1']
@@ -925,7 +955,8 @@ class GeoLABEL:
         QgsMessageLog.logMessage(f'Label changed for patch ID {patch_id}: {text}', 'GeoLABEL')
         label_value = int(item.text())
         self.patches_labeled.append(patch_id)
-        self.patches_labeled_label.setText(f'Patches labeled: {len(self.patches_labeled)}/{self.num_patches}')
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {len(self.patches_labeled)}/{self.num_patches}')
+        self.project.writeEntry('GeoLABEL', 'patches_labeled', json.dumps(self.patches_labeled)) # saves the list of labeled patches to the project settings to preserve state across sessions
         self.patch_table.blockSignals(True)  # Block signals to prevent infinite loop when reverting to last valid value
         item.setData(Qt.UserRole, label_value) # stores the last valid value in UserRole data
         self.patch_table.blockSignals(False)  # Unblock signals after reverting
@@ -951,7 +982,7 @@ class GeoLABEL:
             self._focus_patch(self.current_batch_patches[self.current_idx_in_batch])
         else:
             self.current_batch += 1
-            self.batch_label.setText(f'Batch {self.current_batch+1}/{self.num_batches}')
+            self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {len(self.patches_labeled)}/{self.num_patches}')
 
             if self.current_batch < self.num_batches:
                 self._get_batch()  # load the next batch of patches to label
@@ -979,7 +1010,6 @@ class GeoLABEL:
     #     self.patch_table.scrollToItem(self.patch_table.item(patch_id, 0))
 
     def _get_batch(self):
-        self.patch_ids = [patch['patch_id'] for patch in list(self.patches_layer.getFeatures())]
         unlabeled_patches = [pid for pid in self.patch_ids if pid not in self.patches_labeled]
         batch_size = min(8, len(unlabeled_patches))
         self.current_batch_patches = random.sample(unlabeled_patches, batch_size)
@@ -1060,6 +1090,7 @@ class GeoLABEL:
         # self.project.layersAdded.disconnect(self._on_layer_added)
         # self.project.layersRemoved.disconnect(self._on_layer_removed)
         # self.interface.layerTreeView().currentLayerChanged.disconnect(self._on_layer_selected)
+        self._stop_geolabel_containers() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
         if self.panel:
             self.interface.removeDockWidget(self.panel) # removes the panel from the interface
