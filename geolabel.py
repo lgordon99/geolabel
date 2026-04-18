@@ -16,6 +16,7 @@ import shutil
 import subprocess
 
 light_red = QColor(255, 200, 200)
+no_sites_text = '🗺️ Create a layer group for each site and add the corresponding TIFF(s).'
 roi_prompt = 'Select a site if you want to draw a region of interest'
 
 class FocusLineEdit(QLineEdit):
@@ -27,20 +28,22 @@ class FocusLineEdit(QLineEdit):
 
         # Force the application to recognize this specific window as active
         window = self.window()
-        QApplication.setActiveWindow(window)
-        window.raise_()
-        window.activateWindow()
+        QApplication.setActiveWindow(window) # sets the window as active
+        window.raise_() # brings the window to the front
+        window.activateWindow() # activates the window
 
-        self.setFocus(Qt.MouseFocusReason)
+        self.setFocus(Qt.MouseFocusReason) # sets the focus to the window
 
 class _ResizeFilter(QObject):
     def __init__(self, on_resize):
         super().__init__()
+
         self._on_resize = on_resize
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Resize:
             self._on_resize()
+
         return False
 
 class GeoLABEL:
@@ -48,64 +51,13 @@ class GeoLABEL:
         self.interface = interface
         self.icon_path = os.path.join(os.path.dirname(__file__), 'icon.png')
         self.project = QgsProject.instance() # gets the currently active project in QGIS
+        self.root = self.project.layerTreeRoot()
         self.scope = QgsExpressionContextUtils.projectScope(self.project)
         self.is_open_project = bool(self.project.fileName()) # returns True if a project is currently open (i.e., if the project has a file name), otherwise returns False
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
-        self.num_batches = 0
-        self.current_batch = 0
-        self.num_patches = 0
-        self.patches_labeled = []
-        self.current_batch_patches = []
-        self.current_batch_labels = []
-        self.current_idx_in_batch = 0
-        self.modalities = []
-        self.sites = []
-        self.tiff_modalities = {}
-        self.is_unloaded = False
-
-        self.icon = None
-        self.panel = None
-        self.docker_path = 'docker' if shutil.which('docker') else '/Applications/Docker.app/Contents/Resources/bin/docker' # adds compatibility for macOS
-
-    def initGui(self): # called when the plugin is loaded
-        # Remove any leftover actions/docks from previous reloads
-        for action in self.interface.mainWindow().findChildren(QAction, 'GeoLABELAction'):
-            self.interface.removeToolBarIcon(action)
-            self.interface.removePluginMenu("&GeoLABEL", action)
-            action.deleteLater()
-
-        for dock in self.interface.mainWindow().findChildren(QDockWidget, 'GeoLABELDock'):
-            self.interface.removeDockWidget(dock)
-            dock.deleteLater()
-
-        if self.icon or self.panel: # if the icon or panel have been created
-            self.unload() # cleans up any existing UI elements before creating new ones
-
-        # ICON
-        self.icon = QAction(QIcon(self.icon_path), 'GeoLABEL', self.interface.mainWindow()) # creates the toolbar icon
-        self.icon.setObjectName('GeoLABELAction')
-        self.icon.setCheckable(True) # makes it so that clicking the icon opens and closes the panel
-        self.icon.toggled.connect(self._toggle_panel) # connects the icon's toggled signal to the method that handles panel visibility
-        self.interface.addToolBarIcon(self.icon)
-        self.interface.addPluginToMenu("&GeoLABEL", self.icon)
-
-        self._create_panel()
-
-    def _toggle_panel(self, checked):
-        self.panel.setVisible(checked)
-
-    def _create_panel(self):
-        # PANEL
-        self.panel = QDockWidget('GeoLABEL', self.interface.mainWindow()) # creates a dockable panel with the title 'GeoLABEL' and sets the main window as its parent
-        self.panel.setObjectName('GeoLABELDock')
-        self.panel.setWindowIcon(QIcon(self.icon_path)) # sets the panel's icon to the plugin's icon
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        container = QWidget() # creates a container widget to hold the panel's content
-        layout = QVBoxLayout(container) # creates a vertical box layout and sets it as the layout for the container widget
-        layout.setSpacing(4)
-        self.section_style = 'QGroupBox { border: none; font-weight: bold; }'
-        self.combo_style = """
+        self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 20px; }' # defines the style for section headers
+        self.button_style = "QPushButton { border: 1px solid #ced4da; border-radius: 4px; padding: 6px 12px; background-color: #ffffff } QPushButton:hover { border-color: #3498db; color: #3498db; }"
+        self.dropdown_style = """
             QComboBox { 
                 border: 1px solid #ced4da; 
                 border-radius: 4px; 
@@ -122,60 +74,95 @@ class GeoLABEL:
                 selection-color: #ffffff;
                 outline: none;
             }
-        """
+        """ 
+        self.is_unloaded = False
+        self.docker_path = 'docker' if shutil.which('docker') else '/Applications/Docker.app/Contents/Resources/bin/docker' # adds compatibility for macOS
 
+    def initGui(self): # called when the plugin is loaded
+        # Remove any leftover actions/docks from previous instances
+        for action in self.interface.mainWindow().findChildren(QAction, 'GeoLABELAction'):
+            self.interface.removeToolBarIcon(action)
+            self.interface.removePluginMenu('&GeoLABEL', action)
+            action.deleteLater()
 
+        for dock in self.interface.mainWindow().findChildren(QDockWidget, 'GeoLABELPanel'):
+            self.interface.removeDockWidget(dock)
+            dock.deleteLater()
 
+        # if self.icon or self.panel: # if the icon or panel have been created
+        #     self.unload() # cleans up any existing UI elements before creating new ones
+        # self._remove_panel_and_icon()
 
-        self.button_style = "QPushButton { border: 1px solid #ced4da; border-radius: 4px; padding: 6px 12px; background-color: #ffffff } QPushButton:hover { border-color: #3498db; color: #3498db; }"
+        # ICON
+        self.icon = QAction(QIcon(self.icon_path), 'GeoLABEL', self.interface.mainWindow()) # creates the toolbar icon
+        self.icon.setObjectName('GeoLABELAction')
+        self.icon.setCheckable(True) # makes it so that clicking the icon opens and closes the panel
+        self.icon.toggled.connect(self._toggle_panel) # connects the icon's toggled signal to the method that handles panel visibility
+        self.interface.addToolBarIcon(self.icon) # adds the icon to the toolbar
+        self.interface.addPluginToMenu('&GeoLABEL', self.icon) # adds the icon to the plugin menu
+
+        self._create_panel()
+
+    def _toggle_panel(self, checked):
+        self.panel.setVisible(checked)
+
+    def _create_panel(self):
+        # PANEL
+        self.panel = QDockWidget('GeoLABEL', self.interface.mainWindow()) # creates a dockable panel with the title 'GeoLABEL' and sets the main window as its parent
+        self.panel.setObjectName('GeoLABELPanel')
+        self.panel.setWindowIcon(QIcon(self.icon_path)) # sets the panel's icon to the plugin's icon
+        self.panel.visibilityChanged.connect(self._sync_action_state) # connects the panel's visibility to the icon's checked state so that they stay in sync
+        self.panel.installEventFilter(_ResizeFilter(self._update_patches_table_max_height))
+
+        scroll = QScrollArea() # creates a scroll area to hold the panel's content
+        scroll.setWidgetResizable(True) # allows the scroll area to resize with the panel
+        container = QWidget() # creates a container widget to hold the panel's content
+        container.setObjectName('geolabelContainer')
+        container.setStyleSheet('QWidget#geolabelContainer { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #23cccf, stop: 1 #AFE1AF); }')
+        scroll.setWidget(container) # sets the container widget as the main content of the scroll area
+        self.panel.setWidget(scroll) # sets the container widget as the main content of the panel
+        self.interface.addDockWidget(Qt.RightDockWidgetArea, self.panel) # adds the panel to the right side of the interface
+        layout = QVBoxLayout(container) # creates a vertical box layout and sets it as the layout for the container widget
+        layout.setSpacing(5) # sets the spacing between widgets in the layout
         
-        # PROJECT LABEL
-        self.project_label = QLabel(f'💻 Project: {self.project.baseName()}' if self.is_open_project else 'Open an existing QGIS project or save a new one to get started.') # creates a label to display the name of the currently open project, or a message prompting the user to open or save a project if no project is currently open
+        # PROJECT LABEL #
+        self.project_label = QLabel('Open an existing QGIS project or save a new one to get started.')
         font = self.project_label.font()
         font.setBold(True)
         self.project_label.setFont(font)
-        layout.addWidget(self.project_label)
 
-        # FOLDER
+        # FOLDER #
         self.folder_container = QWidget()
-        self.folder_layout = QHBoxLayout(self.folder_container)
-        self.folder_layout.setContentsMargins(0, 0, 0, 0)
-        self.folder_label = QLabel('📁 Folder:')
-        self.folder_layout.addWidget(self.folder_label)
-
-        # FOLDER BUTTON
-        self.folder_button = QPushButton(self.project_folder if self.project_folder else 'Select project folder')
+        folder_layout = QHBoxLayout(self.folder_container)
+        folder_layout.setContentsMargins(0, 0, 0, 0)
+        self.folder_button = QPushButton('')
         self.folder_button.setStyleSheet(self.button_style)
         self.folder_button.clicked.connect(self._select_folder)
+        folder_layout.addWidget(QLabel('📁 Folder:'))
+        folder_layout.addWidget(self.folder_button)
+        folder_layout.addStretch()
         self.folder_container.setVisible(self.is_open_project) # shows the folder button if a project is open, hides it if no project is open
-        self.folder_layout.addWidget(self.folder_button)
-        self.folder_layout.addStretch()
-        layout.addWidget(self.folder_container)
 
-        # SITES LABEL
+        # SITES LABEL #
         self.sites_label = QLabel('')
         self.sites_label.setVisible(False)
-        layout.addWidget(self.sites_label)
 
-        # MODALITIES LABEL
-        self.modalities_section = QWidget()
-        self.modalities_layout = QVBoxLayout(self.modalities_section)
-        self.modalities_layout.setContentsMargins(0, 0, 0, 0)
-        self.modalities_label = QLabel('🛰️ Modalities:')
-        self.tags_container = QWidget()
-        self.tags_layout = QHBoxLayout(self.tags_container)
-        self.tags_layout.setContentsMargins(0, 0, 0, 0)
+        # MODALITIES #
+        self.modality_container = QWidget()
+        modalities_layout = QVBoxLayout(self.modality_container)
+        modalities_layout.setContentsMargins(0, 0, 0, 0)
 
-        self.modalities_input = FocusLineEdit()
-        self.modalities_input.setPlaceholderText('Enter a modality name (e.g. RGB, thermal, LiDAR)')
-        self.modalities_input.textChanged.connect(self._update_modalities_width)
-        self.modalities_input.returnPressed.connect(self._on_modality_added)
-        self._update_modalities_width()
+        ## MODALITY HEADER ##
+        modality_header_layout = QHBoxLayout()
+        modality_header_layout.setContentsMargins(0, 0, 0, 0)
+        modality_modality_tags_container = QWidget()
+        self.modality_tags_layout = QHBoxLayout(modality_modality_tags_container)
+        self.modality_tags_layout.setContentsMargins(0, 0, 0, 0)
         
-        self.add_modality_btn = QPushButton('+')
-        self.add_modality_btn.setFixedSize(24, 24)
-        self.add_modality_btn.setCursor(Qt.PointingHandCursor)
-        self.add_modality_btn.setStyleSheet("""
+        self.add_modality_button = QPushButton('+')
+        self.add_modality_button.setFixedSize(24, 24)
+        self.add_modality_button.setCursor(Qt.PointingHandCursor)
+        self.add_modality_button.setStyleSheet("""
             QPushButton { 
                 border-radius: 12px; 
                 border: 1px solid #90caf9; 
@@ -188,199 +175,177 @@ class GeoLABEL:
                 background: #e3f2fd; 
             }
         """)
-        self.add_modality_btn.clicked.connect(self._show_modality_input)
-        
-        self.modalities_input.setVisible(False)
-        
-        self.modalities_row = QHBoxLayout()
-        self.modalities_row.setContentsMargins(0, 0, 0, 0)
-        self.modalities_row.addWidget(self.modalities_label)
-        self.modalities_row.addWidget(self.tags_container)
-        self.modalities_row.addWidget(self.add_modality_btn)
-        self.modalities_row.addStretch()
-        
-        self.modalities_layout.addLayout(self.modalities_row)
-        self.modalities_layout.addWidget(self.modalities_input)
-        self.modalities_section.setVisible(False)
-        layout.addWidget(self.modalities_section)
+        self.add_modality_button.clicked.connect(self._show_modality_input)
+        modality_header_layout.addWidget(QLabel('🛰️ Modalities:'))
+        modality_header_layout.addWidget(modality_modality_tags_container)
+        modality_header_layout.addWidget(self.add_modality_button)
+        modality_header_layout.addStretch()
 
-        # SITES SECTION
+        ## MODALITY INPUT ##
+        self.modality_input = FocusLineEdit()
+        self.modality_input.setPlaceholderText('Enter a modality name (e.g. RGB, thermal, LiDAR)')
+        self.modality_input.setFixedWidth(self.modality_input.fontMetrics().horizontalAdvance(self.modality_input.placeholderText()) + 10)
+        self.modality_input.textChanged.connect(self._update_modality_input_width)
+        self.modality_input.returnPressed.connect(self._on_modality_added)
+        self.modality_input.setVisible(False)
+
+        modalities_layout.addLayout(modality_header_layout)
+        modalities_layout.addWidget(self.modality_input)
+        self.modality_container.setVisible(False)
+
+        # SITES SECTION #
         self.sites_box = QGroupBox('📍 Sites') 
-        self.sites_box.setStyleSheet(self.section_style)
+        self.sites_box.setStyleSheet(self.box_style)
         self.sites_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
-
-        self.sites_layout = QVBoxLayout(self.sites_box)
-        self.sites_box.setVisible(False)
-        layout.addWidget(self.sites_box)
-
-        self.tables_layout = QVBoxLayout()
-        self.sites_layout.addLayout(self.tables_layout)
-
+        sites_layout = QVBoxLayout(self.sites_box)
+        sites_layout.setContentsMargins(0, 0, 0, 0)
+        self.site_tables_layout = QVBoxLayout()
         self.sites_fix_label = QLabel('')
         self.sites_fix_label.setWordWrap(True)
-        self.sites_layout.addWidget(self.sites_fix_label)
-        self.sites_fix_label.setVisible(False)
+        self.sites_fix_label.setStyleSheet('QLabel {padding: 10px 10px 10px 10px; color: red;}')
+        sites_layout.addLayout(self.site_tables_layout)
+        sites_layout.addWidget(self.sites_fix_label)
+        self.sites_box.setVisible(False)
 
-        # SETUP SECTION
-        self.setup_section = QGroupBox('🛠️ Setup')
-        self.setup_section.setStyleSheet(self.section_style)
-        self.setup_section.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
+        # SETUP SECTION #
+        self.setup_box = QGroupBox('🛠️ Setup')
+        self.setup_box.setStyleSheet(self.box_style)
+        self.setup_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
+        self.setup_layout = QVBoxLayout(self.setup_box)
 
-        self.setup_layout = QVBoxLayout(self.setup_section)
-        self.setup_section.setVisible(False)
-        layout.addWidget(self.setup_section)
-
-        # SITES DROPDOWN
-        self.dropdown_container = QWidget()
-        self.dropdown_layout = QHBoxLayout(self.dropdown_container)
-        self.dropdown_layout.setContentsMargins(0, 0, 0, 0)
+        ## ROI ##
+        self.sites_dropdown_container = QWidget()
+        roi_layout = QHBoxLayout(self.sites_dropdown_container)
+        roi_layout.setContentsMargins(0, 0, 0, 0)
 
         self.sites_dropdown = QComboBox()
-        self.sites_dropdown.setStyleSheet(self.combo_style)
+        self.sites_dropdown.setStyleSheet(self.dropdown_style)
         self.sites_dropdown.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.sites_dropdown.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.dropdown_layout.addWidget(self.sites_dropdown)
 
-        self.roi_done_button = QPushButton('Crop TIFFs to ROIs')
-        self.roi_done_button.setStyleSheet(self.button_style)
-        self.roi_done_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        roi_done_button = QPushButton('Crop TIFFs to ROIs')
+        roi_done_button.setStyleSheet(self.button_style)
+        roi_done_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        roi_done_button.clicked.connect(self._on_roi_done_clicked)
 
-        self.roi_done_button.clicked.connect(self._on_roi_done_clicked)
-        self.dropdown_layout.addWidget(self.roi_done_button)
-        self.dropdown_layout.addStretch()
-        self.dropdown_container.setVisible(False)
-        self.setup_layout.addWidget(self.dropdown_container)
+        roi_layout.addWidget(self.sites_dropdown)
+        roi_layout.addWidget(roi_done_button)
+        roi_layout.addStretch()
 
-        # PATCH SIZE SELECTION
+        ## PATCH SIZE ##
         self.patch_size_container = QWidget()
         patch_size_layout = QHBoxLayout(self.patch_size_container)
         patch_size_layout.setContentsMargins(0, 0, 0, 0)
-        self.patch_size_label = QLabel('Patch size:')
-        patch_size_layout.addWidget(self.patch_size_label)
-
         self.patch_size_input = FocusLineEdit('')
         self.patch_size_input.setFixedWidth(40)
         self.patch_size_input.setFocusPolicy(Qt.StrongFocus)
-        patch_size_layout.addWidget(self.patch_size_input)
 
-        self.pixels_label = QLabel('m')
-        patch_size_layout.addWidget(self.pixels_label)
-
-        # PATCHIFY BUTTON
         self.patchify_button = QPushButton('Patchify')
         self.patchify_button.setStyleSheet(self.button_style)
         self.patchify_button.clicked.connect(self._patchify)
 
-        self.patchify_button.setVisible(False)
-        patch_size_layout.addWidget(self.patchify_button)
-        self.patch_size_container.setVisible(False)
-        self.setup_layout.addWidget(self.patch_size_container)
+        self.patch_size_error_message = QLabel('')
+        self.patch_size_error_message.setStyleSheet('color: red;')
+        self.patch_size_error_message.setVisible(False)
 
-        # PATCH SIZE ERROR MESSAGE
-        self.patch_size_error = QLabel('')
-        self.patch_size_error.setStyleSheet('color: red;')
-        self.patch_size_error.setVisible(False)
-        patch_size_layout.addWidget(self.patch_size_error)
+        patch_size_layout.addWidget(QLabel('Patch size:'))
+        patch_size_layout.addWidget(self.patch_size_input)
+        patch_size_layout.addWidget(QLabel('m'))
+        patch_size_layout.addWidget(self.patchify_button)
+        patch_size_layout.addWidget(self.patch_size_error_message)
         patch_size_layout.addStretch()
 
-        # DOMAIN KNOWLEDGE
-        self.domain_container = QWidget()
-        domain_layout = QVBoxLayout(self.domain_container)
-        domain_layout.setContentsMargins(0, 0, 0, 0)
-        
-        # Header Row: Label + Yes/No Buttons
-        domain_header_layout = QHBoxLayout()
-        domain_label = QLabel('Domain knowledge:')
-        domain_header_layout.addWidget(domain_label)
-        
-        self.domain_yes = QRadioButton('Yes')
-        self.domain_no = QRadioButton('No')
-        domain_header_layout.addWidget(self.domain_yes)
-        domain_header_layout.addWidget(self.domain_no)
-        domain_header_layout.addStretch()
-        domain_layout.addLayout(domain_header_layout)
-        
-        domain_question = QLabel("Are high or low values of any of the modalities associated with the object you're looking for? E.g., high LiDAR values are associated with trees.")
-        domain_question.setWordWrap(True)
-        domain_layout.addWidget(domain_question)
-        
-        # Condition selection container (hidden by default)
-        self.domain_condition_container = QWidget()
-        condition_layout = QHBoxLayout(self.domain_condition_container)
-        condition_layout.setContentsMargins(0, 5, 0, 0)
-        condition_layout.setSpacing(8)
-        
-        self.domain_modality_dropdown = QComboBox()
-        self.domain_modality_dropdown.setStyleSheet(self.combo_style)
-        self.domain_value_dropdown = QComboBox()
-        self.domain_value_dropdown.setStyleSheet(self.combo_style)
-        self.domain_value_dropdown.addItems(['', 'high', 'low'])
-        
-        condition_layout.addWidget(QLabel("If"))
-        condition_layout.addWidget(self.domain_modality_dropdown)
-        condition_layout.addWidget(QLabel("values are"))
-        condition_layout.addWidget(self.domain_value_dropdown)
-        condition_layout.addStretch()
-        
-        self.domain_condition_container.setVisible(False)
-        domain_layout.addWidget(self.domain_condition_container)
-        
-        # Toggle visibility and save settings on change
-        self.domain_yes.toggled.connect(self._on_domain_knowledge_toggled)
-        self.domain_no.toggled.connect(self._save_domain_knowledge)
-        self.domain_modality_dropdown.currentTextChanged.connect(self._save_domain_knowledge)
-        self.domain_value_dropdown.currentTextChanged.connect(self._save_domain_knowledge)
-        
-        self.setup_layout.addWidget(self.domain_container)
-        self.domain_container.setVisible(False)
+        ## DOMAIN KNOWLEDGE ##
+        self.domain_knowledge_container = QWidget()
+        domain_knowledge_layout = QVBoxLayout(self.domain_knowledge_container)
+        domain_knowledge_layout.setContentsMargins(0, 0, 0, 0)
 
-        # MODE
+        ### DOMAIN KNOWLEDGE HEADER ###
+        domain_knowledge_header_layout = QHBoxLayout()        
+        self.domain_knowledge_yes = QRadioButton('Yes')
+        self.domain_knowledge_yes.toggled.connect(self._on_domain_knowledge_yes)
+        self.domain_knowledge_no = QRadioButton('No')
+        self.domain_knowledge_no.toggled.connect(self._on_domain_knowledge_no)
+
+        domain_knowledge_header_layout.addWidget(QLabel('Domain knowledge:'))
+        domain_knowledge_header_layout.addWidget(self.domain_knowledge_yes)
+        domain_knowledge_header_layout.addWidget(self.domain_knowledge_no)
+        domain_knowledge_header_layout.addStretch()
+
+        ### DOMAIN KNOWLEDGE QUESTION ###
+        domain_knowledge_question = QLabel("Are high or low values of any of the modalities associated with the object you're looking for? E.g., high LiDAR values are associated with trees.")
+        domain_knowledge_question.setWordWrap(True)
+        
+        ### DOMAIN KNOWLEDGE HEURISTIC ###
+        self.domain_knowledge_heuristic = QWidget()
+        domain_knowledge_heuristic_layout = QHBoxLayout(self.domain_knowledge_heuristic)
+        domain_knowledge_heuristic_layout.setContentsMargins(0, 0, 0, 0)
+        
+        self.domain_knowledge_modality_dropdown = QComboBox()
+        self.domain_knowledge_modality_dropdown.setStyleSheet(self.dropdown_style)
+        self.domain_knowledge_modality_dropdown.currentTextChanged.connect(self._on_domain_knowledge_modality_changed)
+        self.domain_knowledge_direction_dropdown = QComboBox()
+        self.domain_knowledge_direction_dropdown.setStyleSheet(self.dropdown_style)
+        self.domain_knowledge_direction_dropdown.addItems(['', 'high', 'low'])
+        self.domain_knowledge_direction_dropdown.currentTextChanged.connect(self._on_domain_knowledge_direction_changed)
+        
+        domain_knowledge_heuristic_layout.addWidget(QLabel('If'))
+        domain_knowledge_heuristic_layout.addWidget(self.domain_knowledge_modality_dropdown)
+        domain_knowledge_heuristic_layout.addWidget(QLabel('values are'))
+        domain_knowledge_heuristic_layout.addWidget(self.domain_knowledge_direction_dropdown)
+        domain_knowledge_heuristic_layout.addStretch()
+        self.domain_knowledge_heuristic.setVisible(False)
+
+        domain_knowledge_layout.addLayout(domain_knowledge_header_layout)
+        domain_knowledge_layout.addWidget(domain_knowledge_question)
+        domain_knowledge_layout.addWidget(self.domain_knowledge_heuristic)
+        self.domain_knowledge_container.setVisible(False)
+
+        ## MODE ##
         self.mode_container = QWidget()
         mode_layout = QHBoxLayout(self.mode_container)
         mode_layout.setContentsMargins(0, 0, 0, 0)
-        self.mode_label = QLabel('Mode:')
-        mode_layout.addWidget(self.mode_label)
 
         self.mode_dropdown = QComboBox()
-        self.mode_dropdown.setStyleSheet(self.combo_style)
+        self.mode_dropdown.setStyleSheet(self.dropdown_style)
         self.mode_dropdown.addItems(['Select...', 'Local', 'Remote'])
-
         self.mode_dropdown.setCurrentIndex(0)
         self.mode_dropdown.currentTextChanged.connect(self._on_mode_changed)
+
+        mode_layout.addWidget(QLabel('Mode:'))
         mode_layout.addWidget(self.mode_dropdown)
         mode_layout.addStretch(1)
 
         self.mode_container.setVisible(False)
+
+        self.setup_layout.addWidget(self.sites_dropdown_container)
+        self.setup_layout.addWidget(self.patch_size_container)
+        self.setup_layout.addWidget(self.domain_knowledge_container)
         self.setup_layout.addWidget(self.mode_container)
 
-        # LABELING SECTION
+        self.setup_box.setVisible(False)
+
+        # LABELING SECTION #
         self.labeling_section = QGroupBox('🏷️ Labeling')
-        self.labeling_section.setStyleSheet(self.section_style)
+        self.labeling_section.setStyleSheet(self.box_style)
         self.labeling_section.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        labeling_layout = QVBoxLayout(self.labeling_section)
 
-        self.labeling_layout = QVBoxLayout(self.labeling_section)
-        self.labeling_section.setVisible(False)
-        layout.addWidget(self.labeling_section)
-
-        # START LABELING BUTTON
+        ## START LABELING BUTTON ##
         self.start_labeling_button = QPushButton('Start labeling')
         self.start_labeling_button.setStyleSheet(self.button_style)
         self.start_labeling_button.clicked.connect(self._start_labeling)
-
         self.start_labeling_button.setVisible(False)
-        self.labeling_layout.addWidget(self.start_labeling_button)
 
-        # LABELING INSTRUCTIONS LABEL
+        ## LABELING INSTRUCTIONS LABEL ##
         self.labeling_instructions_label = QLabel('Instructions: Label patches by entering values in the "Label" column below<br><span style="color: green;"><b>1 &harr; positive</b></span>, <span style="color: red;"><b>-1 &harr; negative</b></span>, <span style="color: gray;"><b>0 &harr; unlabeled</b></span>')
         self.labeling_instructions_label.setVisible(False)
-        self.labeling_layout.addWidget(self.labeling_instructions_label)
 
-        # PROGRESS LABEL
+        ## PROGRESS LABEL ##
         self.progress_label = QLabel('')
         self.progress_label.setVisible(False)
-        self.labeling_layout.addWidget(self.progress_label)
 
-        # PATCH LABELS TABLE
+        ## PATCH ID & LABELS TABLE ##
         self.patch_table = QTableWidget()
         self.patch_table.setColumnCount(2)
         self.patch_table.setHorizontalHeaderLabels(['Patch ID', 'Label'])
@@ -390,40 +355,33 @@ class GeoLABEL:
         self.patch_table.setVisible(False)
         self.patch_table.itemChanged.connect(self._on_patch_label_changed)
         self.patch_table.itemClicked.connect(self._on_patch_cell_clicked)
-        self.labeling_layout.addWidget(self.patch_table)
+
+        labeling_layout.addWidget(self.start_labeling_button)
+        labeling_layout.addWidget(self.labeling_instructions_label)
+        labeling_layout.addWidget(self.progress_label)
+        labeling_layout.addWidget(self.patch_table)
+
+        self.labeling_section.setVisible(False)
+
+        # ADD ALL SECTIONS TO PANEL LAYOUT
+        layout.addWidget(self.project_label)
+        layout.addWidget(self.folder_container)
+        layout.addWidget(self.sites_label)
+        layout.addWidget(self.modality_container)
+        layout.addWidget(self.sites_box)
+        layout.addWidget(self.setup_box)
+        layout.addWidget(self.labeling_section)
         
         layout.addStretch(1) # adds a stretchable space at the bottom of the layout to push the content to the top
-        container.setObjectName('geolabelContainer')
-        container.setStyleSheet("""
-            QWidget#geolabelContainer { 
-                background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #23cccf, stop: 1 #00ff00); 
-            }
-            QGroupBox { 
-                background-color: rgba(240, 240, 240, 0.8);; 
-                border: 1px solid darkgray;
-                border-radius: 4px;
-                margin-top: 20px;
-            }
-        """)
-        scroll.setWidget(container) # sets the container widget as the main content of the scroll area
-        self.panel.setWidget(scroll) # sets the container widget as the main content of the panel
-        self.panel.visibilityChanged.connect(self._sync_action_state) # connects the panel's visibility to the icon's checked state so that they stay in sync
-        self.interface.addDockWidget(Qt.RightDockWidgetArea, self.panel) # adds the panel to the right side of the interface
 
         # EVENTS
         if self.is_open_project:
             self._on_project_loaded() # if a project is already open when the plugin is loaded, calls the method to update the project label and related UI elements accordingly
         
-        self.project.projectSaved.connect(self._on_project_loaded) # connects the project's saved signal to the method that updates the project label
+        self.project.projectSaved.connect(self._on_project_saved) # connects the project's saved signal to the method that updates the project label
         self.project.readProject.connect(self._on_project_loaded) # connects the project's read signal to the method that updates the project label
         self.project.cleared.connect(self._on_project_cleared) # connects the project's cleared signal to the method that updates the project label
-        self.project.layersAdded.connect(self._on_layer_added) # connects the project's layersAdded signal to update when new layers are added
-        self.project.layersRemoved.connect(self._on_layer_removed) # connects the project's layersRemoved signal to update when layers are removed
-        self.tree_model = self.interface.layerTreeView().layerTreeModel()
-        self.tree_model.rowsInserted.connect(self._on_layer_moved)
-        self.tree_model.rowsRemoved.connect(self._on_layer_moved)
-        self.tree_model.dataChanged.connect(self._on_tree_data_changed)
-        self.panel.installEventFilter(_ResizeFilter(self._update_patches_table_max_height))
+        
         self._update_patches_table_max_height()
     
     def eventFilter(self, obj, event):
@@ -442,150 +400,13 @@ class GeoLABEL:
     def _sync_action_state(self, visible):
         if self.icon:
             self.icon.setChecked(visible)
-
-    def _show_modality_input(self):
-        self.modalities_input.setVisible(True)
-        self.add_modality_btn.setVisible(False)
-        # Short delay to ensure the widget is visible before focusing
-        QTimer.singleShot(50, self._focus_modality_input)
-
-    def _focus_modality_input(self):
-        window = self.modalities_input.window()
-        QApplication.setActiveWindow(window)
-        window.raise_()
-        window.activateWindow()
-        self.modalities_input.setFocus(Qt.MouseFocusReason)
-
-    def _update_modalities_width(self):
-        text = self.modalities_input.text()
-        if not text:
-            text = self.modalities_input.placeholderText()
-        
-        fm = self.modalities_input.fontMetrics()
-        width = fm.horizontalAdvance(text) + 20  # Add some padding for the cursor and margins
-        self.modalities_input.setFixedWidth(width)
-
-    def _on_modality_added(self):
-        text = self.modalities_input.text().strip()
-        if not text:
-            self.modalities_input.setVisible(False)
-            self.add_modality_btn.setVisible(True)
-            return
-            
-        if text.lower() == 'done':
-            self.modalities_input.clear()
-            self.modalities_input.setVisible(False)
-            self.add_modality_btn.setVisible(True)
-            return
-
-        if text not in self.modalities:
-            self.modalities.append(text)
-            self.modalities_input.clear()
-            self.modalities_input.setVisible(False)
-            self.add_modality_btn.setVisible(True)
-            self._update_modalities_display()
-        else:
-            self.modalities_input.setVisible(False)
-            self.add_modality_btn.setVisible(True)
-
-    def _remove_modality(self, modality):
-        if modality in self.modalities:
-            self.modalities.remove(modality)
-            self._update_modalities_display()
-
-    def _edit_modality(self, modality):
-        if modality in self.modalities:
-            self.modalities.remove(modality)
-            self.modalities_input.setText(modality)
-            self.modalities_input.setVisible(True)
-            self.modalities_input.setFocus()
-            self.add_modality_btn.setVisible(False)
-            self._update_modalities_display()
-
-    def _update_modalities_display(self):
-        # Clear existing tags
-        while self.tags_layout.count():
-            child = self.tags_layout.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
-        
-        for modality in self.modalities:
-            tag = QWidget()
-            tag_layout = QHBoxLayout(tag)
-            tag_layout.setContentsMargins(8, 4, 8, 4)
-            tag_layout.setSpacing(6)
-            tag.setStyleSheet("""
-                QWidget { 
-                    background-color: #e3f2fd; 
-                    border-radius: 12px; 
-                    border: 1px solid #90caf9;
-                }
-                QWidget:hover {
-                    background-color: #bbdefb;
-                }
-            """)
-            
-            lbl = QLabel(modality)
-            lbl.setStyleSheet("border: none; background: transparent; font-weight: 500;")
-            lbl.setCursor(Qt.PointingHandCursor)
-            lbl.mousePressEvent = lambda e, m=modality: self._edit_modality(m)
-            
-            btn = QPushButton('×')
-            btn.setFixedSize(18, 18)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet("""
-                QPushButton { 
-                    border: none; 
-                    background: transparent; 
-                    color: #1976d2; 
-                    font-size: 16px; 
-                    font-weight: bold;
-                    margin-bottom: 2px;
-                } 
-                QPushButton:hover { 
-                    color: #d32f2f; 
-                }
-            """)
-            btn.clicked.connect(lambda _, m=modality: self._remove_modality(m))
-            
-            tag_layout.addWidget(lbl)
-            tag_layout.addWidget(btn)
-            self.tags_layout.addWidget(tag)
-        
-        self._update_modalities_width()
-        
-        # Update domain knowledge modality dropdown
-        current_domain_modality = self.domain_modality_dropdown.currentText()
-        self.domain_modality_dropdown.clear()
-        self.domain_modality_dropdown.addItem('')
-        self.domain_modality_dropdown.addItems(self.modalities)
-        index = self.domain_modality_dropdown.findText(current_domain_modality)
-        if index >= 0:
-            self.domain_modality_dropdown.setCurrentIndex(index)
-        else:
-            self.domain_modality_dropdown.setCurrentIndex(0)
-        
-        self._update_mode_visibility()
-
-        # Save to project scope
-        if self.is_open_project:
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'modalities', json.dumps(self.modalities))
-            self.sites_box.setVisible(bool(self.modalities)) # Update visibility when tags change
-            if self.modalities and not self.patch_table.isVisible():
-                QTimer.singleShot(0, self._populate_sites_tables)
     
-    def _on_tree_data_changed(self, top_left, bottom_right, roles):
-        # Group/layer names are edited via DisplayRole/EditRole
-        if (roles and Qt.DisplayRole not in roles and Qt.EditRole not in roles) or not self.is_open_project:
-            return
+    def _on_project_saved(self):
+        was_open = self.is_open_project
+        is_now_open = bool(self.project.fileName())
 
-        for row in range(top_left.row(), bottom_right.row() + 1):
-            idx = self.tree_model.index(row, 0, top_left.parent())
-            node = self.tree_model.index2node(idx)  # QgsLayerTreeNode
-
-            if isinstance(node, QgsLayerTreeGroup):
-                QTimer.singleShot(0, self._populate_sites_tables)  # refresh UI once
-                break
+        if not was_open and is_now_open:
+            self._on_project_loaded()   # first save only
     
     def _on_project_loaded(self):        
         self.is_open_project = True
@@ -595,517 +416,981 @@ class GeoLABEL:
         self.folder_button.setText(self.project_folder if self.project_folder else 'Select project folder') # updates the folder button text with the saved folder path or prompts to select a folder if no path is saved
         self.folder_button.adjustSize()
         self.folder_container.setVisible(True) # shows the folder button when a project is loaded
+
+        # LOAD PROJECT VARIABLES
+        metadata = self.scope.variable('metadata')
+        modalities = self.scope.variable('modalities')
         patch_size = self.scope.variable('patch_size')
+        domain_knowledge_enabled = self.scope.variable('domain_knowledge_enabled')
         mode = self.scope.variable('mode')
+        patch_ids = self.scope.variable('patch_ids')
+        num_patches = self.scope.variable('num_patches')
+        num_batches = self.scope.variable('num_batches')
+        current_batch = self.scope.variable('current_batch')
+        current_batch_patch_ids = self.scope.variable('current_batch_patch_ids')
+        current_batch_labels = self.scope.variable('current_batch_labels')
+        current_idx_in_batch = self.scope.variable('current_idx_in_batch')
+        patches_labeled = self.scope.variable('patches_labeled')
+        
+        self.metadata = json.loads(metadata) if metadata else {}
+
+        if modalities:
+            self.modalities = json.loads(modalities)
+            QgsMessageLog.logMessage(f'Modalities loaded: {self.modalities}', 'GeoLABEL')
+
+            for modality in self.modalities:
+                self._create_modality_tag(modality)
+
+            self._update_domain_knowledge_modality_dropdown()
+        else:
+            self.modalities = []
         
         if patch_size:
             self.patch_size = patch_size
             self.patch_size_input.setText(patch_size)
+                
+        if domain_knowledge_enabled == True:
+            self.domain_knowledge_yes.setChecked(True)
+            domain_knowledge_modality = self.scope.variable('domain_knowledge_modality')
+            domain_knowledge_direction = self.scope.variable('domain_knowledge_direction')
+            
+            if domain_knowledge_modality:
+                self.domain_knowledge_modality_dropdown.setCurrentText(domain_knowledge_modality)
+            
+            if domain_knowledge_direction:
+                self.domain_knowledge_direction_dropdown.setCurrentText(value)
+        elif domain_knowledge_enabled == False:
+            self.domain_knowledge_no.setChecked(True)
         
         if mode:
             self.mode = mode
             self.mode_dropdown.setCurrentIndex(self.mode_dropdown.findText(mode))
-        
-        # Load modalities
-        modalities = self.scope.variable('modalities')
-        if modalities:
-            try:
-                self.modalities = json.loads(modalities)
-            except json.JSONDecodeError:
-                self.modalities = []
-        else:
-            self.modalities = []
 
-        # Load TIFF modalities
-        tiff_modalities = self.scope.variable('tiff_modalities')
-        if tiff_modalities:
-            try:
-                self.tiff_modalities = json.loads(tiff_modalities)
-            except json.JSONDecodeError:
-                self.tiff_modalities = {}
-        else:
-            self.tiff_modalities = {}
-
-        self._update_modalities_display()
+        self.num_patches = num_patches if num_patches else 0
+        self.num_batches = num_batches if num_batches else 0
+        self.current_batch = int(current_batch) if current_batch else 0
+        self.current_batch_patch_ids = json.loads(current_batch_patch_ids) if current_batch_patch_ids else []
+        self.current_batch_labels = json.loads(current_batch_labels) if current_batch_labels else []
+        self.current_idx_in_batch = int(current_idx_in_batch) if current_idx_in_batch else 0
+        self.patch_ids = json.loads(patch_ids) if patch_ids else []
+        self.patches_labeled = json.loads(patches_labeled) if patches_labeled else []
         
-        if self.project_folder:            
-            # Filter groups to only those with TIFFs
-            all_groups = self.project.layerTreeRoot().findGroups() if self.project.layerTreeRoot() else []
-            valid_groups = []
-            for group in all_groups:
-                has_tiff = False
+        if self.project_folder:
+            # LOAD SITES AND TIFFS
+            for group in self.root.findGroups():
+                site = group.name()
+
                 for layer_node in group.findLayers():
-                    l = layer_node.layer()
-                    if isinstance(l, QgsRasterLayer) and l.source().lower().endswith(('.tif', '.tiff')):
-                        has_tiff = True
-                        break
-                if has_tiff:
-                    valid_groups.append(group)
+                    layer = layer_node.layer()
+
+                    if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
+                        if site not in self.metadata:
+                            self.metadata[site] = {}
+                        
+                        if 'tiffs' not in self.metadata[site]:
+                            self.metadata[site]['tiffs'] = {}
+
+                        if layer.source() not in self.metadata[site]['tiffs']:
+                            self.metadata[site]['tiffs'][layer.source()] = {}
+                        
+                        self.metadata[site]['tiffs'][layer.source()]['layer'] = layer
+
+                        if 'modality' not in self.metadata[site]['tiffs'][layer.source()]:
+                            self.metadata[site]['tiffs'][layer.source()]['modality'] = None
+
+                            for modality in self.modalities:
+                                if modality.lower() in layer.source().lower():
+                                    self.metadata[site]['tiffs'][layer.source()]['modality'] = modality
+                                    QgsMessageLog.logMessage(f'Modality {modality} found in {layer.source()}', 'GeoLABEL')
+                                    break
+                        else:
+                            QgsMessageLog.logMessage(f'Modality {self.metadata[site]['tiffs'][layer.source()]['modality']} found in {layer.source()}', 'GeoLABEL')
+
+                        if 'selected_bands' not in self.metadata[site]['tiffs'][layer.source()]:
+                            self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
+
+                        if 'resolution' not in self.metadata[site]['tiffs'][layer.source()]:
+                            self.metadata[site]['tiffs'][layer.source()]['resolution'] = str(round(layer.rasterUnitsPerPixelX(), 2))
+
+                        if 'nan_value' not in self.metadata[site]['tiffs'][layer.source()]:
+                            self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
             
-            self.sites = [group.name() for group in valid_groups]
-            self.num_sites = len(self.sites)
-
-
-            # Load domain knowledge
-            domain_enabled = self.scope.variable('domain_enabled')
-            if domain_enabled == 'True':
-                self.domain_yes.setChecked(True)
-                self.domain_condition_container.setVisible(True)
-                modality = self.scope.variable('domain_modality')
-                value = self.scope.variable('domain_value')
-                if modality:
-                    self.domain_modality_dropdown.setCurrentText(modality)
-                if value:
-                    self.domain_value_dropdown.setCurrentText(value)
-            elif domain_enabled == 'False':
-                self.domain_no.setChecked(True)
-                self.domain_condition_container.setVisible(False)
-            else:
-                # First time or unselected
-                self.domain_condition_container.setVisible(False)
+            self.num_sites = len(self.metadata)
 
             if self.num_sites == 0:
-                self.sites_label.setText('🗺️ Create a layer group for each site and add the corresponding TIFF(s).')
-            elif self.num_sites == 1:
-                self.sites_label.setText(f'🗺️ {self.num_sites} site: {self.sites[0]}')
-            elif self.num_sites > 1:
-                self.sites_label.setText(f'🗺️ {self.num_sites} sites: {", ".join(self.sites)}')
-            
+                self.sites_label.setText(no_sites_text)
+            else:
+                self._update_sites_text()
+
             self.sites_label.setVisible(True)
-            self.modalities_section.setVisible(self._are_tiff_layers())
 
-            if self._are_tiff_layers() and not self.patch_table.isVisible() and self.modalities:
-                self._populate_sites_tables()
-                self._zoom_to_first_tiff()
-            
-            self._update_mode_visibility()
-    
-    def _populate_sites_tables(self):
-        if getattr(self, 'is_unloaded', False):
-            return
-            
-        try:
-            # Clear old widgets from the layout before rebuilding to prevent duplicates
-            while self.tables_layout.count():
-                child = self.tables_layout.takeAt(0)
-                if child.widget():
-                    child.widget().deleteLater()
-        except (RuntimeError, AttributeError):
-            # The plugin panel was closed or reloaded before the timer could finish
-            return
+            if self.metadata:
+                self.modality_container.setVisible(True)
+                self.sites_box.setVisible(True)
 
-        # Filter groups to only those with TIFFs
-        all_groups = self.project.layerTreeRoot().findGroups() if self.project.layerTreeRoot() else []
-        valid_groups = []
-        for group in all_groups:
-            has_tiff = False
-            for layer_node in group.findLayers():
-                l = layer_node.layer()
-                if isinstance(l, QgsRasterLayer) and l.source().lower().endswith(('.tif', '.tiff')):
-                    has_tiff = True
-                    break
-            if has_tiff:
-                valid_groups.append(group)
+                for site in self.metadata:
+                    for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                        self._create_tiff_row(site, tiff_source)    
+                QgsMessageLog.logMessage('Has metadata', 'GeoLABEL')
+                self._check_all_tiffs_have_modality()
+                self._update_roi_dropdown()
+                self._check_patches_exist()
+
+            # if self.sites and not self.patch_table.isVisible() and self.modalities:
+            #     self._populate_sites_tables()
+            #     self._zoom_to_first_tiff()
+
+        self.project.layersAdded.connect(self._on_layer_added) # connects the project's layersAdded signal to update when new layers are added
+        self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].connect(self._on_layer_removed) # connects the project's layersRemoved signal to update when layers are removed
         
-        self.sites = [group.name() for group in valid_groups]
-        self.num_sites = len(self.sites)
+        self.tree_model = self.interface.layerTreeView().layerTreeModel()
+        self.tree_model.rowsInserted.connect(self._on_rows_inserted)
+        self.tree_model.dataChanged.connect(self._on_tree_data_changed)
 
-        if self.num_sites == 0:
-            self.sites_label.setText('🗺️ Create a layer group for each site and add the corresponding TIFF(s).')
-        elif self.num_sites == 1:
-            self.sites_label.setText(f'🗺️ {self.num_sites} site: {self.sites[0]}')
-        elif self.num_sites > 1:
-            self.sites_label.setText(f'🗺️ {self.num_sites} sites: {", ".join(self.sites)}')
-
-        self.tiffs = {}
-        self.site_tables = {}
-        self.selected_bands = {}
-        self.resolutions = []
-    
-        for group in valid_groups:
-            site = group.name()
-            self.tiffs[site] = []
-
-            self.selected_bands[site] = {}
-            site_table = QTableWidget()
-            site_table.setStyleSheet("""
-                QTableWidget {
-                    border: 1px solid #ced4da;
-                    border-radius: 4px;
-                    background-color: #ffffff;
-                    gridline-color: #f1f3f5;
-                    font-size: 12px;
-                }
-                QHeaderView::section {
-                    background-color: #f1f3f5;
-                    padding: 6px;
-                    border: none;
-                    border-bottom: 2px solid #dee2e6;
-                    border-right: 1px solid #dee2e6;
-                    font-weight: bold;
-                    color: #495057;
-                }
-            """)
-            headers = ['TIFF name', 'Modality', 'Bands', 'Resolution (m)', 'NaN value']
-            site_table.setColumnCount(len(headers))
-            site_table.setHorizontalHeaderLabels(headers)
-            site_table.verticalHeader().setVisible(False) # hides the vertical header (row numbers) of the table
-            site_table.cellClicked.connect(lambda row, col, table=site_table, site=site: self._on_site_table_cell_clicked(row, col, table, site))
-            site_table.cellChanged.connect(lambda row, col, table=site_table, site=site: self._on_site_table_cell_changed(row, col, table, site))
-            site_table.setShowGrid(True)
-            site_table.setAlternatingRowColors(True)
-            site_table.setStyleSheet(site_table.styleSheet() + "QTableWidget { alternate-background-color: #fafbfc; }")
-            site_table.blockSignals(True)
-
-            for layer_node in group.findLayers():
-                layer = layer_node.layer()
-
-                if isinstance(layer, QgsRasterLayer):
-                    if layer.source().lower().endswith(('.tif', '.tiff')):
-                        self.tiffs[site].append(layer)
-                        provider = layer.dataProvider()
-                        tiff_name = layer.name()
-                        num_bands = layer.bandCount()
-                        resolution = str(round(layer.rasterUnitsPerPixelX(), 2))
-
-                        if resolution not in self.resolutions:
-                            self.resolutions.append(float(resolution))
-
-                        nan_value = int(provider.sourceNoDataValue(1)) if provider.sourceHasNoDataValue(1) else 'None'
-                        
-                        if nan_value != 'None':
-                            provider.setUseSourceNoDataValue(1, True)
-                            provider.setUserNoDataValue(1, [QgsRasterRange(nan_value, nan_value)])
-                            layer.triggerRepaint()
-                        
-                        rows = layer.height()
-                        cols = layer.width()
-
-                        row = site_table.rowCount()
-                        site_table.insertRow(row)
-                        site_table.setItem(row, 0, QTableWidgetItem(tiff_name))
-
-                        # MODALITY POPULATION
-                        source = layer.source()
-                        found_modality = self.tiff_modalities.get(source)
-                        
-                        if not found_modality:
-                            found_modality = next((m for m in self.modalities if m.lower() in tiff_name.lower()), None)
-                            if found_modality:
-                                self.tiff_modalities[source] = found_modality
-                                # Save immediately if detected
-                                if self.is_open_project:
-                                    QgsExpressionContextUtils.setProjectVariable(self.project, 'tiff_modalities', json.dumps(self.tiff_modalities))
-
-                        if found_modality:
-                            item = QTableWidgetItem(found_modality)
-                            item.setTextAlignment(Qt.AlignCenter)
-                            site_table.setItem(row, 1, item)
-                        else:
-                            combo = QComboBox()
-                            combo.setStyleSheet(self.combo_style)
-                            combo.addItem('')
-                            combo.addItems(self.modalities)
-                            combo.currentTextChanged.connect(lambda text, r=row, t=site_table, s=site: self._on_modality_selected_in_table(text, r, t, s))
-                            site_table.setCellWidget(row, 1, combo)
-
-                        site_table.setCellWidget(row, 2, self._make_bands_checkboxes(site, tiff_name, row, num_bands)) # creates a cell widget with checkboxes for each band in the TIFF layer
-                        site_table.setItem(row, 3, QTableWidgetItem(resolution))
-                        site_table.setItem(row, 4, QTableWidgetItem(str(nan_value)))
-    
-            if site_table.rowCount() > 0:
-                site_table.resizeRowsToContents()
-                site_table.resizeColumnsToContents()
-                site_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-                site_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-                site_table.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-
-                table_width = site_table.verticalHeader().width() + site_table.horizontalHeader().length() + 2 * site_table.frameWidth()
-                table_height = site_table.verticalHeader().length() + site_table.horizontalHeader().height() + 2 * site_table.frameWidth()
-                
-                for r in range(site_table.rowCount()):
-                    for c in range(site_table.columnCount()):
-                        item = site_table.item(r, c)
-                        
-                        if item is not None:
-                            item.setTextAlignment(Qt.AlignCenter)
-                            item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # makes all cells read-only
-
-                site_table.setFixedSize(table_width, table_height)
-                self.site_tables[site] = site_table
-                
-                site_label = QLabel(site)
-                site_label.setStyleSheet("font-weight: bold; color: #2c3e50; margin-top: 2px; margin-bottom: 2px;")
-                self.tables_layout.addWidget(site_label)
-                self.tables_layout.addWidget(site_table)
-
-        if self._are_tiff_layers():
-            self.modalities_section.setVisible(True)
-            self.sites_box.setVisible(bool(self.modalities))
-            self.sites_box.adjustSize()
-            self._check_setup_visibility()
-            self._check_tiffs_no_data()
-        else:
-            self.modalities_section.setVisible(False)
-            self.sites_box.setVisible(False)
-            self.setup_section.setVisible(False)
-            self.sites_label.setText('🗺️ Create a layer group for each site and add the corresponding TIFF(s).')
-            self.patch_size_container.setVisible(False)
-            self.domain_container.setVisible(False)
-    
-    def _on_project_cleared(self):
-        self.is_open_project = False
-        self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
-        self.folder_container.setVisible(False) # shows the folder button when a project is loaded
-        self.sites_label.setVisible(False)
-        self.patch_size_container.setVisible(False)
-        self.patchify_button.setVisible(False)
-        self.domain_container.setVisible(False)
-        self.modalities = []
-        self.tiff_modalities = {}
-        self._update_modalities_display()
-    
     def _select_folder(self):
         self.project_folder = QFileDialog.getExistingDirectory(self.panel, 'Select project folder', self.project.fileName()) # opens a dialog to select a folder, starting in the directory of the currently open project
 
         if self.project_folder:
             self.project.writeEntry('GeoLABEL', 'project_folder', self.project_folder) # saves the folder path to the project settings
             self._on_project_loaded() # reloads the project to update the UI with the new folder path and related elements
+
+    def _update_sites_text(self):
+        sites = list(self.metadata.keys())
+
+        if len(sites) == 1:
+            self.sites_label.setText(f'🗺️ {len(sites)} site: {sites[0]}')
+        else:
+            self.sites_label.setText(f'🗺️ {len(sites)} sites: {", ".join(sites)}')
+
+    def _save_metadata(self):
+        metadata = {}
+
+        for site, site_data in self.metadata.items():
+            metadata[site] = {'tiffs': {}}
+
+            for tiff_source, tiff_data in site_data['tiffs'].items():
+                metadata[site]['tiffs'][tiff_source] = {key: value for key, value in tiff_data.items() if key != 'layer'}
+
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'metadata', json.dumps(metadata))
+        QgsMessageLog.logMessage(f'Metadata saved', 'GeoLABEL')
+
+    # MODALITY SECTION FUNCTIONS #
+
+    def _show_modality_input(self):
+        self.modality_input.setVisible(True)
+        self.add_modality_button.setVisible(False)
+
+    def _update_modality_input_width(self):
+        text = self.modality_input.text() if self.modality_input.text() else self.modality_input.placeholderText()
+        self.modality_input.setFixedWidth(self.modality_input.fontMetrics().horizontalAdvance(text) + 10)
+
+    def _on_modality_added(self):
+        text = self.modality_input.text().strip()
+
+        if not text:
+            self.modality_input.setVisible(False)
+            self.add_modality_button.setVisible(True)
+            return
+        
+        self.modality_input.setVisible(False)
+        self.add_modality_button.setVisible(True)
+
+        if text not in self.modalities:
+            self.modalities.append(text)
+            self.modality_input.clear()
+            self._create_modality_tag(text)
+
+            for site in self.metadata: # checking all sites
+                for tiff_source, tiff_data in self.metadata[site]['tiffs'].items(): # checking all TIFFS
+                    if text.lower() in tiff_source.lower(): # if the modality is in the TIFF name
+                        self.metadata[site]['tiffs'][tiff_source]['modality'] = text
+
+                        for row in range(self.metadata[site]['table'].rowCount()):
+                            if self.metadata[site]['table'].item(row, 0).text() in tiff_source:
+                                self.metadata[site]['table'].blockSignals(True)
+                                self.metadata[site]['table'].removeCellWidget(row, 1)
+                                item = QTableWidgetItem(text)
+                                item.setTextAlignment(Qt.AlignCenter)
+                                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                                self.metadata[site]['table'].setItem(row, 1, item)
+                                self.metadata[site]['table'].blockSignals(False)
+
+        self._check_all_tiffs_have_modality()
+        self._update_domain_knowledge_modality_dropdown()
+        self._update_modality_dropdowns()
+
+    def _create_modality_tag(self, modality):
+        modality_tag = QWidget()
+        modality_tag_layout = QHBoxLayout(modality_tag)
+        modality_tag_layout.setContentsMargins(8, 4, 8, 4)
+        modality_tag_layout.setSpacing(6)
+        modality_tag.setStyleSheet("""
+            QWidget { 
+                background-color: #e3f2fd; 
+                border-radius: 12px; 
+                border: 1px solid #90caf9;
+            }
+            QWidget:hover {
+                background-color: #bbdefb;
+            }
+        """)
+        
+        modality_label = QLabel(modality)
+        modality_label.setStyleSheet("border: none; background: transparent; font-weight: 500;")
+        modality_label.setCursor(Qt.PointingHandCursor)
+        modality_label.mousePressEvent = lambda e, modality=modality: self._edit_modality(modality)
+        
+        remove_modality_button = QPushButton('×')
+        remove_modality_button.setFixedSize(18, 18)
+        remove_modality_button.setCursor(Qt.PointingHandCursor)
+        remove_modality_button.setStyleSheet("""
+            QPushButton { 
+                border: none; 
+                background: transparent; 
+                color: #1976d2; 
+                font-size: 16px; 
+                font-weight: bold;
+                margin-bottom: 2px;
+            } 
+            QPushButton:hover { 
+                color: #d32f2f; 
+            }
+        """)
+        remove_modality_button.clicked.connect(lambda _, modality=modality: self._on_modality_removed(modality))
+
+        modality_tag_layout.addWidget(modality_label)
+        modality_tag_layout.addWidget(remove_modality_button)
+        self.modality_tags_layout.addWidget(modality_tag)
+        QgsMessageLog.logMessage(f'Added {modality} modality tag', 'GeoLABEL')
+
+    def _on_modality_removed(self, modality):
+        self.modalities.remove(modality)
+        self._update_modality_dropdowns()
+        self._update_domain_knowledge_modality_dropdown()
+
+        # Clear any TIFF associations that were using the removed modality
+        for site in self.metadata:
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                if tiff_data['modality'] == modality:
+                    tiff_data['modality'] = None
+
+                    for row in range(self.metadata[site]['table'].rowCount()):
+                        if self.metadata[site]['table'].item(row, 0).text() in tiff_source:
+                            self._set_cell_to_modality_dropdown(site, tiff_source, row)
+
+        # Remove the visual tag
+        for i in range(self.modality_tags_layout.count()):
+            widget = self.modality_tags_layout.itemAt(i).widget()
+            modality_tag_label = widget.findChild(QLabel).text()
+
+            if modality_tag_label == modality:
+                widget.deleteLater()
+                break
+        
+        self._check_all_tiffs_have_modality()
+        
+    def _edit_modality(self, modality):
+        self._show_modality_input()
+        self.modality_input.setText(modality)
+        self.modality_input.setFocus()
+        self._update_modality_dropdowns()
+        self._on_modality_removed(modality)
     
-    def _make_bands_checkboxes(self, site, tiff_name, row, band_count):
+    def _update_domain_knowledge_modality_dropdown(self):
+        self.domain_knowledge_modality_dropdown.clear()
+        self.domain_knowledge_modality_dropdown.addItem('')
+        self.domain_knowledge_modality_dropdown.addItems(self.modalities)
+
+        domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
+        index = self.domain_knowledge_modality_dropdown.findText(domain_knowledge_modality)
+
+        if index >= 0:
+            self.domain_knowledge_modality_dropdown.setCurrentIndex(index)
+        else:
+            self.domain_knowledge_modality_dropdown.setCurrentIndex(0)
+
+    def _get_layer_parent(self, layer, done):
+        if self.is_unloaded:
+            return
+
+        node = self.root.findLayer(layer.id())
+
+        if node:
+            done(node.parent().name())
+            return
+
+        QTimer.singleShot(100, lambda: self._get_layer_parent(layer, done))
+
+    def _on_layer_added(self, layers):
+        for layer in layers:
+            if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
+                def save_layer_group(parent):
+                    self._on_tiff_added_to_group(layer, parent)
+
+                self._get_layer_parent(layer, lambda parent: save_layer_group(parent))
+
+    def _on_tiff_added_to_group(self, layer, group_name):
+        if group_name:
+            site = group_name
+
+            if site not in self.metadata:
+                new_site = True
+                self.metadata[site] = {}
+                self.metadata[site]['tiffs'] = {}
+                self._update_roi_dropdown()
+            
+            self.metadata[site]['tiffs'][layer.source()] = {}
+            self.metadata[site]['tiffs'][layer.source()]['layer'] = layer
+            self.metadata[site]['tiffs'][layer.source()]['modality'] = None
+
+            for modality in self.modalities:
+                if modality.lower() in layer.source().lower():
+                    self.metadata[site]['tiffs'][layer.source()]['modality'] = modality
+                    break
+
+            self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
+            self.metadata[site]['tiffs'][layer.source()]['resolution'] = str(round(layer.rasterUnitsPerPixelX(), 2))
+            self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
+            self._create_tiff_row(site, layer.source())
+            self._update_sites_text()
+            self.modality_container.setVisible(True)
+            QgsMessageLog.logMessage('Sites box visible', 'GeoLABEL')
+            self.sites_box.setVisible(True)
+            self._check_all_tiffs_have_modality()
+
+    def _on_layer_removed(self, layers):
+        for layer in layers:
+            for site in self.metadata:
+                if layer.source() in self.metadata[site]['tiffs']:
+                    del self.metadata[site]['tiffs'][layer.source()]
+
+                    for row in range(self.metadata[site]['table'].rowCount()):
+                        if self.metadata[site]['table'].item(row, 0).text() in layer.source():
+                            self.metadata[site]['table'].removeRow(row)
+                            self._resize_site_table(site)
+                            break
+
+                    if not self.metadata[site]['tiffs']:
+                        self.site_tables_layout.removeWidget(self.metadata[site]['site_container'])
+                        self.metadata[site]['site_container'].deleteLater()
+                        del self.metadata[site]
+                        self._update_roi_dropdown()
+
+                    break
+
+        if not self.metadata:
+            self.sites_label.setText(no_sites_text)
+            self.modality_container.setVisible(False)
+            self.sites_box.setVisible(False)
+
+    def _on_rows_inserted(self, parent, first, last):
+        parent_node = self.tree_model.index2node(parent) if parent.isValid() else self.root
+        group_name = parent_node.name()
+        action = 'added' if group_name else 'removed'
+
+        for row in range(first, last + 1):
+            node = self.tree_model.index2node(self.tree_model.index(row, 0, parent))
+
+            if hasattr(node, 'layer'):
+                layer = node.layer()
+
+                if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
+                    if action == 'added':
+                        self._on_tiff_added_to_group(layer, group_name)
+                        QgsMessageLog.logMessage(f'Added layer {layer.name()} to site {group_name}', 'GeoLABEL')
+                    else:
+                        self._on_layer_removed([layer])
+                        QgsMessageLog.logMessage(f'Removed layer {layer.name()}', 'GeoLABEL')
+
+    def _create_site_table(self, site):
+        QgsMessageLog.logMessage(f'Creating site table for site {site}', 'GeoLABEL')
+
+        self.metadata[site]['site_container'] = QWidget()
+        site_container_layout = QVBoxLayout(self.metadata[site]['site_container'])
+        site_container_layout.setContentsMargins(10, 10, 10, 10)
+        site_label = QLabel(site)
+        site_label.setStyleSheet('font-weight: bold; color: #2c3e50;')
+        self.metadata[site]['table'] = QTableWidget()
+        self.metadata[site]['table'].setStyleSheet("""
+            QTableWidget {
+                border: 1px solid #ced4da;
+                border-radius: 4px;
+                background-color: #ffffff;
+                gridline-color: #f1f3f5;
+                font-size: 12px;
+            }
+            QHeaderView::section {
+                background-color: #f1f3f5;
+                border: none;
+                border-bottom: 2px solid #dee2e6;
+                border-right: 1px solid #dee2e6;
+                font-weight: bold;
+                color: #495057;
+            }
+        """)
+        headers = ['TIFF name', 'Modality', 'Bands', 'Resolution (m)', 'NaN value']
+        self.metadata[site]['table'].setColumnCount(len(headers))
+        self.metadata[site]['table'].setHorizontalHeaderLabels(headers)
+        self.metadata[site]['table'].verticalHeader().setVisible(False) # hides the vertical header (row numbers) of the table
+        self.metadata[site]['table'].setShowGrid(True)
+        self.metadata[site]['table'].setAlternatingRowColors(True)
+        self.metadata[site]['table'].setStyleSheet(self.metadata[site]['table'].styleSheet() + "QTableWidget { alternate-background-color: #fafbfc; }")
+        self.metadata[site]['table'].blockSignals(True)
+        self.metadata[site]['table'].cellChanged.connect(lambda row, col, table=self.metadata[site]['table'], site=site: self._on_site_table_cell_changed(row, col, table, site))
+
+        site_container_layout.addWidget(site_label)
+        site_container_layout.addWidget(self.metadata[site]['table'])
+        self.site_tables_layout.addWidget(self.metadata[site]['site_container'])        
+
+    def _create_tiff_row(self, site, tiff_source):
+        if 'table' not in self.metadata[site]:
+            self._create_site_table(site)
+        
+        for row in range(self.metadata[site]['table'].rowCount()):
+            if self.metadata[site]['table'].item(row, 0).text() in tiff_source:
+                return
+
+        tiff_data = self.metadata[site]['tiffs'][tiff_source]
+        layer = tiff_data['layer']
+        provider = layer.dataProvider()
+        tiff_name = layer.name()
+        nan_value = tiff_data['nan_value']
+        num_bands = layer.bandCount()
+        row_index = self.metadata[site]['table'].rowCount()
+        
+        if nan_value:
+            provider.setUseSourceNoDataValue(1, True)
+            provider.setUserNoDataValue(1, [QgsRasterRange(nan_value, nan_value)])
+            layer.triggerRepaint()
+
+        self.metadata[site]['table'].insertRow(row_index)
+        self.metadata[site]['table'].setItem(row_index, 0, QTableWidgetItem(tiff_name))
+
+        if tiff_data['modality'] and tiff_data['modality'].lower() in tiff_name.lower():
+            self.metadata[site]['table'].setItem(row_index, 1, QTableWidgetItem(tiff_data['modality']))
+        else:
+            self._set_cell_to_modality_dropdown(site, tiff_source, row_index)
+
+        self.metadata[site]['table'].setCellWidget(row_index, 2, self._make_bands_checkboxes(site, tiff_source, row_index, num_bands)) # creates a cell widget with checkboxes for each band in the TIFF layer
+        self.metadata[site]['table'].setItem(row_index, 3, QTableWidgetItem(tiff_data['resolution']))
+        self.metadata[site]['table'].setItem(row_index, 4, QTableWidgetItem(str(nan_value)))
+
+        for column in range(self.metadata[site]['table'].columnCount()):
+            item = self.metadata[site]['table'].item(row_index, column)
+            
+            if item is not None:
+                item.setTextAlignment(Qt.AlignCenter)
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # makes all cells read-only
+
+        self._resize_site_table(site)
+
+    def _set_cell_to_modality_dropdown(self, site, tiff_source, row_index):
+        modality_item = QComboBox()
+        modality_item.setStyleSheet(self.dropdown_style)
+        modality_item.addItem('')
+        modality_item.addItems(self.modalities)
+
+        if self.metadata[site]['tiffs'][tiff_source]['modality']:
+            modality_item.setCurrentText(self.metadata[site]['tiffs'][tiff_source]['modality'])
+
+        modality_item.currentTextChanged.connect(lambda txt, site=site, tiff_source=tiff_source: self._on_user_selected_tiff_modality(site, tiff_source, txt))
+        self.metadata[site]['table'].setCellWidget(row_index, 1, modality_item)
+    
+    def _update_modality_dropdowns(self):
+        for site in self.metadata:
+            for row in range(self.metadata[site]['table'].rowCount()):
+                modality_item = self.metadata[site]['table'].cellWidget(row, 1)
+
+                if isinstance(modality_item, QComboBox):
+                    current_text = modality_item.currentText()
+                    modality_item.clear()
+                    modality_item.addItem('')
+                    modality_item.addItems(self.modalities)
+                    modality_item.setCurrentText(current_text)
+                    self._resize_site_table(site)
+        
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'modalities', json.dumps(self.modalities))
+
+    def _update_roi_dropdown(self):
+        self.sites_dropdown.clear()
+        self.sites_dropdown.addItem(roi_prompt)
+        self.sites_dropdown.addItems(self.metadata.keys())
+
+    def _resize_site_table(self, site):
+        row_count = self.metadata[site]['table'].rowCount()
+
+        if row_count > 0:
+            self.metadata[site]['table'].resizeRowsToContents()
+            self.metadata[site]['table'].resizeColumnsToContents()
+            self.metadata[site]['table'].setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.metadata[site]['table'].setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.metadata[site]['table'].setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+            table_width = self.metadata[site]['table'].verticalHeader().width() + self.metadata[site]['table'].horizontalHeader().length() + 2 * self.metadata[site]['table'].frameWidth()
+            table_height = self.metadata[site]['table'].verticalHeader().length() + self.metadata[site]['table'].horizontalHeader().height() + 2 * self.metadata[site]['table'].frameWidth()
+
+            self.metadata[site]['table'].setFixedSize(table_width, table_height)
+            self.metadata[site]['table'].blockSignals(False)
+
+    def _make_bands_checkboxes(self, site, tiff_source, row, band_count):
         container = QWidget()
         layout = QHBoxLayout(container)
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(6)
 
-        self.selected_bands[site][tiff_name] = list(range(1, band_count + 1)) # default: all bands selected
+        self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = list(range(1, band_count + 1))
 
         for band in range(1, band_count + 1):
             cb = QCheckBox(str(band))  # label is band number
             cb.setChecked(True)
-            cb.stateChanged.connect(lambda state, site=site, tiff_name=tiff_name, band=band: self._on_band_checkbox_changed(site, tiff_name, band, state))
+            cb.stateChanged.connect(lambda state, site=site, tiff_source=tiff_source, band=band: self._on_band_checkbox_changed(site, tiff_source, band, state))
             layout.addWidget(cb)
 
         layout.addStretch(1)
 
         return container
 
-    def _on_band_checkbox_changed(self, site, tiff_name, band, state):
-        current = set(self.selected_bands[site][tiff_name])
+    def _on_band_checkbox_changed(self, site, tiff_source, band, state):
+        current = set(self.metadata[site]['tiffs'][tiff_source]['selected_bands'])
 
         if state == Qt.Checked:
             current.add(band)
         else:
             current.discard(band)
 
-        self.selected_bands[site][tiff_name] = sorted(current)
+        self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = sorted(current)
 
-    def _check_tiffs_no_data(self):
-        self.tiffs_missing_nan = {site: [[i, tiff.name()] for i, tiff in enumerate(self.tiffs[site]) if not tiff.dataProvider().sourceHasNoDataValue(1)] for site in self.sites}
-        self.sites_fix_label.setVisible(True)
+    def _on_user_selected_tiff_modality(self, site, tiff_source, text):
+        self.metadata[site]['tiffs'][tiff_source]['modality'] = text if text else None
+        self._check_all_tiffs_have_modality()
 
-        for site in self.sites:
-            if len(self.tiffs_missing_nan[site]) > 0:
-                for i, tiff in enumerate(self.tiffs[site]):
-                    if tiff.name() in [tiff_name for _, tiff_name in self.tiffs_missing_nan[site]]:
-                        with rasterio.open(tiff.source()) as src:
-                            rec_val = src.read(1, window=rasterio.windows.Window(0, 0, 1, 1))[0, 0]
-
-                        self.sites_fix_label.setText(f'{tiff.name()} does not have a defined no data value. Enter a no data value to continue. Recommended: {rec_val}.')
-                        self.sites_fix_label.setVisible(True)
-                        table = self.site_tables[site]
-                        cell = table.item(i, 4)
-                        cell.setBackground(light_red)
-                        cell.setFlags(cell.flags() | Qt.ItemIsEditable)
-                        table.blockSignals(False)
-                        QTimer.singleShot(100, lambda: (table.activateWindow(), table.setFocus(), table.setCurrentItem(cell)))
-                        return
+    def _check_all_tiffs_have_modality(self):
+        for site, site_data in self.metadata.items():
+            for tiff_source, tiff_data in site_data['tiffs'].items():
+                if not tiff_data['modality']:
+                    self.sites_fix_label.setText(f'{tiff_data['layer'].name()} does not have a modality.')
+                    self.sites_fix_label.setVisible(True)
+                    self.setup_box.setVisible(False)
+                    return False
 
         self.sites_fix_label.setVisible(False)
-        self.sites_dropdown.clear()
-        self.sites_dropdown.addItem(roi_prompt)
-        self.sites_dropdown.addItems(self.sites)
-        self.sites_dropdown.setCurrentIndex(0)
-        fm = QFontMetrics(self.sites_dropdown.font())
-        texts = [roi_prompt, *self.sites]
-        popup_width = max(fm.horizontalAdvance(t) for t in texts) + 35
-        self.sites_dropdown.setMinimumWidth(popup_width)
-        self.sites_dropdown.setMaximumWidth(popup_width)
-        self.sites_dropdown.view().setMinimumWidth(popup_width)
-        self.sites_dropdown.currentTextChanged.connect(self._on_site_selected)
-        self.dropdown_container.setVisible(True)
-        self.patch_size_container.setVisible(True)
-        self.patchify_button.setVisible(True)
+        self._check_tiffs_no_data()
+        return True
 
-        all_patches_geojsons_exist = True
+    def _on_tree_data_changed(self, top_left, bottom_right, roles):
+        # Group/layer names are edited via DisplayRole/EditRole
+        if (roles and Qt.DisplayRole not in roles and Qt.EditRole not in roles) or not self.is_open_project:
+            return
 
-        for site in self.sites:
-            group = self.project.layerTreeRoot().findGroup(site)
-            patches_geojson_found = False
+        for row in range(top_left.row(), bottom_right.row() + 1):
+            idx = self.tree_model.index(row, 0, top_left.parent())
+            node = self.tree_model.index2node(idx)  # QgsLayerTreeNode
 
-            for tree_layer in group.findLayers():
+            # if isinstance(node, QgsLayerTreeGroup):
+            #     QTimer.singleShot(0, self._populate_sites_tables)  # refresh UI once
+            #     break            
+    
+    def _check_tiffs_no_data(self):
+        for site in self.metadata:
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                if tiff_data['nan_value'] is None:
+                    with rasterio.open(tiff_source) as src:
+                        rec_val = src.read(1, window=rasterio.windows.Window(0, 0, 1, 1))[0, 0]
+
+                    for row in range(self.metadata[site]['table'].rowCount()):
+                        if self.metadata[site]['table'].item(row, 0).text() in tiff_source:
+                            self.sites_fix_label.setText(f'{tiff_data['layer'].name()} does not have a defined no data value. Enter a no data value to continue. Recommended: {rec_val}.')
+                            self.sites_fix_label.setVisible(True)
+                            cell = self.metadata[site]['table'].item(row, 4)
+                            cell.setBackground(light_red)
+                            cell.setFlags(cell.flags() | Qt.ItemIsEditable)
+                            self.metadata[site]['table'].blockSignals(False)
+                            QTimer.singleShot(100, lambda: (self.metadata[site]['table'].activateWindow(), self.metadata[site]['table'].setFocus(), self.metadata[site]['table'].setCurrentItem(cell)))
+                            return
+
+        self.sites_fix_label.setVisible(False)
+        self.setup_box.setVisible(True)
+
+        # for site in self.metadata:
+        #     if len(self.tiffs_missing_nan[site]) > 0:
+        #         for i, tiff in enumerate(self.tiffs[site]):
+        #             if tiff.name() in [tiff_name for _, tiff_name in self.tiffs_missing_nan[site]]:
+        #                 with rasterio.open(tiff.source()) as src:
+        #                     rec_val = src.read(1, window=rasterio.windows.Window(0, 0, 1, 1))[0, 0]
+
+        #                 self.sites_fix_label.setText(f'{tiff.name()} does not have a defined no data value. Enter a no data value to continue. Recommended: {rec_val}.')
+        #                 self.sites_fix_label.setVisible(True)
+        #                 table = self.site_tables[site]
+        #                 cell = table.item(i, 4)
+        #                 cell.setBackground(light_red)
+        #                 cell.setFlags(cell.flags() | Qt.ItemIsEditable)
+        #                 table.blockSignals(False)
+        #                 QTimer.singleShot(100, lambda: (table.activateWindow(), table.setFocus(), table.setCurrentItem(cell)))
+        #                 return
+
+        # self.sites_fix_label.setVisible(False)
+        # self.sites_dropdown.clear()
+        # self.sites_dropdown.addItem(roi_prompt)
+        # self.sites_dropdown.addItems(self.metadata)
+        # self.sites_dropdown.setCurrentIndex(0)
+        # fm = QFontMetrics(self.sites_dropdown.font())
+        # texts = [roi_prompt, *self.metadata]
+        # popup_width = max(fm.horizontalAdvance(t) for t in texts) + 35
+        # self.sites_dropdown.setMinimumWidth(popup_width)
+        # self.sites_dropdown.setMaximumWidth(popup_width)
+        # self.sites_dropdown.view().setMinimumWidth(popup_width)
+        # self.sites_dropdown.currentTextChanged.connect(self._on_site_selected)
+        # self.sites_dropdown_container.setVisible(True)
+        # self.patch_size_container.setVisible(True)
+        # self.patchify_button.setVisible(True)
+
+        # all_patches_geojsons_exist = True
+
+        # for site in self.metadata:
+        #     group = self.root.findGroup(site)
+        #     patches_geojson_found = False
+
+        #     for tree_layer in group.findLayers():
+        #         if tree_layer.layer().name() == f'{site}_patches':
+        #             patches_geojson_found = True
+        #             break
+            
+        #     if not patches_geojson_found:
+        #         all_patches_geojsons_exist = False
+        #         break
+        
+        # current_batch_patch_ids = self.scope.variable('current_batch_patch_ids')
+        # self.current_batch_patch_ids = json.loads(current_batch_patch_ids) if current_batch_patch_ids else []
+        # current_batch_labels = self.scope.variable('current_batch_labels')
+        # self.current_batch_labels = json.loads(current_batch_labels) if current_batch_labels else []
+        # current_idx_in_batch = self.scope.variable('current_idx_in_batch')
+        # self.current_idx_in_batch = int(current_idx_in_batch) if current_idx_in_batch else 0
+        # current_batch = self.scope.variable('current_batch')
+        # self.current_batch = int(current_batch) if current_batch else 0
+        # QgsMessageLog.logMessage(f'Current batch patches loaded: {self.current_batch_patch_ids}', 'GeoLABEL')
+        # QgsMessageLog.logMessage(f'Current batch labels loaded: {self.current_batch_labels}', 'GeoLABEL')
+        # QgsMessageLog.logMessage(f'Current index in batch loaded: {self.current_idx_in_batch}', 'GeoLABEL')
+        # QgsMessageLog.logMessage(f'Current batch number loaded: {self.current_batch}', 'GeoLABEL')
+        # self.patches_labeled = []
+
+        # if all_patches_geojsons_exist:
+        #     self.domain_knowledge_container.setVisible(True)
+        #     # self._update_mode_visibility()
+        #     self.site_patch_ids = {site: [] for site in self.metadata}
+        #     self.site_patch_layers = {site: None for site in self.metadata}
+        #     self.num_patches = 0
+
+        #     for site in self.metadata:
+        #         group = self.root.findGroup(site)
+
+        #         for tree_layer in group.findLayers():
+        #             layer = tree_layer.layer()
+
+        #             if layer.name() == f'{site}_patches':
+        #                 patches = list(layer.getFeatures())
+        #                 self.site_patch_ids[site].extend([patch['patch_id'] for patch in patches])
+        #                 self.site_patch_layers[site] = layer
+        #                 self.num_patches += len(patches)
+        #         QgsMessageLog.logMessage(f'Patches loaded for site {site}: {len(self.site_patch_ids[site])}', 'GeoLABEL')
+
+        #     self.patch_ids = range(self.num_patches)
+        #     QgsMessageLog.logMessage(f'Total patches loaded: {self.num_patches}', 'GeoLABEL')
+        
+        #     for site in self.metadata:
+        #         group = self.root.findGroup(site)
+
+        #         for tree_layer in group.findLayers():
+        #             layer = tree_layer.layer()
+
+        #             if layer.name() == f'{site}_patches':
+        #                 for patch in layer.getFeatures():
+        #                     patch_label = patch['label']
+
+        #                     if patch_label != 0:
+        #                         patch_id = patch['patch_id']
+        #                         self.patches_labeled.append(patch_id)
+
+        #     self._populate_patch_table()
+
+    # PATCH FUNCTIONS # 
+
+    def _check_patches_exist(self):
+        patches_exist = True
+        self.site_patch_ids = {site: [] for site in self.metadata}
+        self.site_patch_layers = {site: None for site in self.metadata}
+
+        for site in self.metadata:
+            site_has_patches = False
+            
+            for tree_layer in self.root.findGroup(site).findLayers():
                 if tree_layer.layer().name() == f'{site}_patches':
-                    patches_geojson_found = True
+                    site_has_patches = True
                     break
             
-            if not patches_geojson_found:
-                all_patches_geojsons_exist = False
+            if not site_has_patches:
+                patches_exist = False
                 break
-        
-        current_batch_patches = self.scope.variable('current_batch_patches')
-        self.current_batch_patches = json.loads(current_batch_patches) if current_batch_patches else []
-        current_batch_labels = self.scope.variable('current_batch_labels')
-        self.current_batch_labels = json.loads(current_batch_labels) if current_batch_labels else []
-        current_idx_in_batch = self.scope.variable('current_idx_in_batch')
-        self.current_idx_in_batch = int(current_idx_in_batch) if current_idx_in_batch else 0
-        current_batch = self.scope.variable('current_batch')
-        self.current_batch = int(current_batch) if current_batch else 0
-        QgsMessageLog.logMessage(f'Current batch patches loaded: {self.current_batch_patches}', 'GeoLABEL')
-        QgsMessageLog.logMessage(f'Current batch labels loaded: {self.current_batch_labels}', 'GeoLABEL')
-        QgsMessageLog.logMessage(f'Current index in batch loaded: {self.current_idx_in_batch}', 'GeoLABEL')
-        QgsMessageLog.logMessage(f'Current batch number loaded: {self.current_batch}', 'GeoLABEL')
-        self.patches_labeled = []
 
-        if all_patches_geojsons_exist:
-            self.domain_container.setVisible(True)
-            self._update_mode_visibility()
-            self.site_patch_ids = {site: [] for site in self.sites}
-            self.site_patch_layers = {site: None for site in self.sites}
-            self.num_patches = 0
+        if patches_exist:
+            self.domain_knowledge_container.setVisible(True)
 
-            for site in self.sites:
-                group = self.project.layerTreeRoot().findGroup(site)
-
-                for tree_layer in group.findLayers():
+            for site in self.metadata:
+                for tree_layer in self.root.findGroup(site).findLayers():
                     layer = tree_layer.layer()
 
                     if layer.name() == f'{site}_patches':
                         patches = list(layer.getFeatures())
                         self.site_patch_ids[site].extend([patch['patch_id'] for patch in patches])
                         self.site_patch_layers[site] = layer
-                        self.num_patches += len(patches)
-                QgsMessageLog.logMessage(f'Patches loaded for site {site}: {len(self.site_patch_ids[site])}', 'GeoLABEL')
-
-            self.patch_ids = range(self.num_patches)
-            QgsMessageLog.logMessage(f'Total patches loaded: {self.num_patches}', 'GeoLABEL')
-        
-            for site in self.sites:
-                group = self.project.layerTreeRoot().findGroup(site)
-
-                for tree_layer in group.findLayers():
-                    layer = tree_layer.layer()
-
-                    if layer.name() == f'{site}_patches':
-                        for patch in layer.getFeatures():
-                            patch_label = patch['label']
-
-                            if patch_label != 0:
-                                patch_id = patch['patch_id']
-                                self.patches_labeled.append(patch_id)
-
+            
             self._populate_patch_table()
 
-    def _on_modality_selected_in_table(self, text, row, table, site):
-        if text != '':
-            # Update and save association
-            layer = self.tiffs[site][row]
-            self.tiff_modalities[layer.source()] = text
-            if self.is_open_project:
-                QgsExpressionContextUtils.setProjectVariable(self.project, 'tiff_modalities', json.dumps(self.tiff_modalities))
+        return patches_exist
 
-            table.blockSignals(True)
-            table.removeCellWidget(row, 1)
-            item = QTableWidgetItem(text)
-            item.setTextAlignment(Qt.AlignCenter)
-            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-            table.setItem(row, 1, item)
-            table.blockSignals(False)
-            table.resizeColumnsToContents()
-            self._check_setup_visibility()
+    def _patchify(self):
+        patch_size = self.patch_size_input.text().strip()
 
-    def _check_setup_visibility(self):
-        if not self._are_tiff_layers():
-            self.setup_section.setVisible(False)
+        try:
+            patch_size = float(patch_size)
+            resolutions = set(float(self.metadata[site]['tiffs'][tiff_source]['resolution']) for site in self.metadata for tiff_source in self.metadata[site]['tiffs'])
+
+            if patch_size <= 0 or any((patch_size / res) % 1 != 0 for res in resolutions):
+                if patch_size <= 0:
+                    self.patch_size_error_message.setText('Patch size must be positive.')
+                else:
+                    self.patch_size_error_message.setText('Patch size must be divisible by all resolutions.')
+
+                self.patch_size_error_message.setVisible(True)
+                return
+        except:
+            self.patch_size_error_message.setText('Patch size must be a number.')
+            self.patch_size_error_message.setVisible(True)
             return
 
-        all_have_modality = True
-        for site, layers in self.tiffs.items():
-            for layer in layers:
-                if layer.source() not in self.tiff_modalities:
-                    all_have_modality = False
+        self.patch_size_error_message.setVisible(False)
+        self.patch_size = float(patch_size)
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_size', str(self.patch_size))
+        self.site_patch_ids = {site: [] for site in self.metadata} # initializes a dictionary to store patch IDs for each site separately
+        self.site_patch_layers = {site: None for site in self.metadata} # initializes a dictionary to store the patch layers for each site separately
+        patch_renderer = self._create_patch_renderer() # creates a QgsCategorizedSymbolRenderer to style the patches based on their labels (e.g., different colors for positive, negative, and unlabeled patches)
+        QgsExpressionContextUtils.removeProjectVariable(self.project, 'focused_patch_id') # removes any existing focused patch variable to reset the state before patchification
+        next_patch_id = 0 # initializes patch ID counter to ensure unique IDs across all sites
+
+        for site in self.metadata:
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                path = tiff_source.split('|')[0]
+
+                with rasterio.open(path, 'r+') as src:
+                    masked = src.read(masked=True) # masks no data value
+                    window = get_data_window(masked)
+
+                    if window.width == src.width and window.height == src.height:
+                        continue  # nothing to crop
+
+                    data = src.read(window=window)
+                    transform = src.window_transform(window)
+                    profile = src.profile.copy()
+                    profile.update(height=window.height, width=window.width, transform=transform)
+
+                # write cropped copy, then replace original
+                tmp_path = path + '.tmp.tif'
+                with rasterio.open(tmp_path, 'w', **profile) as dst:
+                    dst.write(data)
+
+                os.replace(tmp_path, path)
+
+                tiff_data['layer'].dataProvider().reloadData()
+                tiff_data['layer'].triggerRepaint()
+
+            group = self.root.findGroup(site)
+            extent = None
+
+            for tree_layer in group.findLayers():
+                layer = tree_layer.layer()
+
+                if layer.name() == f'{site}_ROI':
+                    extent = layer.extent()
+            
+            if not extent:
+                extent = QgsRectangle(self.metadata[site]['tiffs'][list(self.metadata[site]['tiffs'].keys())[0]]['layer'].extent())
+
+                for tiff_data in self.metadata[site]['tiffs'].values():
+                    extent.combineExtentWith(tiff_data['layer'].extent())
+
+            # Create features for each patch
+            features = []
+            y = extent.yMaximum()  # Start from top
+
+            while y > extent.yMinimum():
+                x = extent.xMinimum()  # Start from left
+        
+                while x < extent.xMaximum():
+                    rect = QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)
+                    feature = QgsFeature()
+                    feature.setGeometry(QgsGeometry.fromRect(rect))
+                    features.append(feature)
+                    x += self.patch_size
+
+                y -= self.patch_size
+            
+            features = self._remove_no_data_patches(site, features) # removes patches that fall entirely within no data areas by checking the raster values for each patch and only keeping those that contain valid data
+            
+            for i, feature in enumerate(features):
+                feature.setAttributes([next_patch_id + i, 0])  # [patch_id, label]
+            
+            self.site_patch_ids[site] = list(range(next_patch_id, next_patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
+            next_patch_id += len(features)
+            QgsMessageLog.logMessage(f'Generated {len(features)} patches for site: {site}', 'GeoLABEL')
+
+            # Create fields
+            fields = QgsFields()
+            fields.append(QgsField(name='patch_id', type=QMetaType.Type.Int, typeName='integer'))
+            fields.append(QgsField(name='label', type=QMetaType.Type.Int, typeName='integer'))  # Field to store labels (e.g., 0 for unlabeled, 1 for positive, -1 for negative)
+            
+            # Create memory layer
+            layer = QgsVectorLayer(f'Polygon?crs={self.metadata[site]['tiffs'][list(self.metadata[site]['tiffs'].keys())[0]]['layer'].crs().authid()}', 'temp', 'memory')
+            provider = layer.dataProvider()
+            provider.addAttributes(fields)
+            layer.updateFields()
+            provider.addFeatures(features)
+            
+            # Save to GeoJSON
+            self.patch_geojson_path = os.path.join(self.project_folder, f'{site}_patches.geojson')
+            save_options = QgsVectorFileWriter.SaveVectorOptions()
+            save_options.driverName = 'GeoJSON'
+            save_options.fileEncoding = 'UTF-8'
+
+            for tree_layer in group.findLayers():
+                if tree_layer.layer().name() == f'{site}_patches':
+                    group.removeLayer(tree_layer.layer()) # removes any existing patches layer for the site to prevent duplicates and ensure the latest patchification is displayed
+            
+            QgsVectorFileWriter.writeAsVectorFormatV3(layer, self.patch_geojson_path, QgsCoordinateTransformContext(), save_options)
+            layer = QgsVectorLayer(self.patch_geojson_path, f'{site}_patches', 'ogr') # adds the layer to QGIS
+            self.site_patch_layers[site] = layer # stores the reference to the patches layer for the site in the site_patch_layers dictionary for later use in labeling and table population
+            self.site_patch_layers[site].setRenderer(patch_renderer)
+            self.site_patch_layers[site].triggerRepaint()
+            self.project.addMapLayer(layer, False)
+            group.insertLayer(0, layer)
+            self.interface.setActiveLayer(layer) # sets the newly created patches layer as the active layer in QGIS
+
+        # self.interface.mapCanvas().setSelectionColor(Qt.yellow) # sets the selection color to yellow for better visibility of selected patches
+        # self.patches_layer.selectionChanged.connect(self._on_patch_selected) # connects to the signal that is emitted when a patch is selected in the map canvas
+        # self.identify_tool = QgsMapToolIdentifyFeature(self.interface.mapCanvas(), self.patches_layer) # creates a map tool that allows the user to click on patches in the map canvas to select them
+        # self.identify_tool.featureIdentified.connect(self._on_patch_selected) # connects the featureIdentified signal of the identify tool to the method that handles patch selection
+        # self.interface.mapCanvas().setMapTool(self.identify_tool) # sets the identify tool as the active map tool so that the user can click on patches to select them
+        self.num_patches = next_patch_id  # stores the total number of patches generated across all sites to keep track of progress and for use in labeling and table population
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'num_patches', self.num_patches) # saves the total number of patches to the project settings to preserve state across sessions
+        self.patch_ids = list(range(self.num_patches)) # stores the list of patch IDs for easy reference when updating labels based on user input in the table
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_ids', json.dumps(self.patch_ids))
+        self.num_batches = math.ceil(len(self.patch_ids) / 8) # batch size 8
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'num_batches', self.num_batches) # saves the total number of batches to the project settings to preserve state across sessions
+        QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL')
+        self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
+        self.domain_knowledge_container.setVisible(True)
+
+    def _remove_no_data_patches(self, site, features):
+        filtered_features = []
+        open_tiffs = [rasterio.open(tiff_source.split('|')[0]) for tiff_source in self.metadata[site]['tiffs'].keys()] # opens all TIFF layers for the site using rasterio and stores the open dataset objects in a list for efficient access during patch filtering
+
+        for feature in features:
+            bbox = feature.geometry().boundingBox()
+            keep_patch = False
+
+            for src in open_tiffs:                
+                window = rasterio.windows.from_bounds(bbox.xMinimum(), bbox.yMinimum(), bbox.xMaximum(), bbox.yMaximum(), src.transform)
+                masks = src.read_masks(window=window, boundless=True)
+                valid_mask = np.any(masks > 0, axis=0)
+                valid_ratio = np.count_nonzero(valid_mask) / valid_mask.size
+
+                if valid_ratio >= 0.5:
+                    keep_patch = True
                     break
-            if not all_have_modality:
-                break
-        
-        self.setup_section.setVisible(all_have_modality)
 
-    def _on_domain_knowledge_toggled(self, enabled):
-        self.domain_condition_container.setVisible(enabled)
-        self._save_domain_knowledge()
-
-    def _save_domain_knowledge(self):
-        if self.is_open_project:
-            val = ''
-            if self.domain_yes.isChecked():
-                val = 'True'
-            elif self.domain_no.isChecked():
-                val = 'False'
-            
-            if val:
-                QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_enabled', val)
-            
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_modality', self.domain_modality_dropdown.currentText())
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_value', self.domain_value_dropdown.currentText())
+            if keep_patch:
+                filtered_features.append(feature)
         
-        self._update_mode_visibility()
+        for src in open_tiffs:
+            src.close()
 
-    def _update_mode_visibility(self):
-        # Mode only appears if patches are ready
-        all_patches_exist = True
-        for site in self.sites:
-            group = self.project.layerTreeRoot().findGroup(site)
-            found = False
-            if group:
-                for tl in group.findLayers():
-                    if tl.layer().name() == f'{site}_patches':
-                        found = True
-                        break
-            if not found:
-                all_patches_exist = False
-                break
-        
-        if not all_patches_exist:
-            self.mode_container.setVisible(False)
-            return
+        return filtered_features
 
-        # Show mode if: No is picked OR Yes is picked + modality + value are set
-        show = False
-        if self.domain_no.isChecked():
-            show = True
-        elif self.domain_yes.isChecked():
-            mod = self.domain_modality_dropdown.currentText()
-            val = self.domain_value_dropdown.currentText()
-            if mod != '' and val != '':
-                show = True
+    def _populate_patch_table(self):
+        self.labeling_section.adjustSize()
+        QgsMessageLog.logMessage(f'Total patches generated across all sites: {self.num_patches}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Number of batches to label (batch size 8): {self.num_batches}', 'GeoLABEL')
+
+        self.patchify_button.setVisible(False)
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {len(self.patches_labeled)}/{self.num_patches}')
+        self.patch_table.blockSignals(True)  # Block signals to prevent triggering itemChanged when populating the table
+        self.patch_table.setRowCount(self.num_patches)
+        self.patch_id_to_fid = {} # dictionary to map patch_id to feature internal ID for easy updates later
+        QgsMessageLog.logMessage(f'Populating patch table with {self.num_patches} patches', 'GeoLABEL')
+
+        for site in self.metadata:
+            site_patches = list(self.site_patch_layers[site].getFeatures())
+
+            for patch in site_patches:
+                patch_id = patch['patch_id']
+                label = patch['label']
+                self.patch_id_to_fid[patch_id] = patch.id() # store the mapping of patch_id to feature ID
+                id_cell = QTableWidgetItem(str(patch_id))
+                id_cell.setFlags(id_cell.flags() ^ Qt.ItemIsEditable)  # makes patch_id column read-only
+                self.patch_table.setItem(patch_id, 0, id_cell)
+                label_cell = QTableWidgetItem(str(label))
+                self.patch_table.setItem(patch_id, 1, label_cell)
+                QgsMessageLog.logMessage(f'Patch ID: {patch_id}, Label: {label}', 'GeoLABEL')
+                self._set_patch_row_color(patch_id, label)  # sets the initial row color based on the label value
         
-        self.mode_container.setVisible(show)
+        self.patch_table.blockSignals(False)  # Unblock signals after populating the table
+        self.patch_table.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Expanding)
+        self.patch_table.resizeColumnsToContents() # Shrink table to content width
+        total_width = self.patch_table.verticalHeader().width()
+        total_width += self.patch_table.horizontalHeader().length()
+        total_width += self.patch_table.frameWidth() * 2
+        total_width += self.patch_table.verticalScrollBar().sizeHint().width()
+        self.patch_table.setFixedWidth(total_width)
+        self._update_patches_table_max_height() # Adjust the maximum height of the patch table based on the number of patches and available space in the panel
+        self.labeling_section.adjustSize()
+    
+    # DOMAIN KNOWLEDGE FUNCTIONS #
+
+    def _on_domain_knowledge_yes(self):
+        self.domain_knowledge_heuristic.setVisible(True)
+        self.mode_container.setVisible(False)
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', True)
+
+    def _on_domain_knowledge_no(self):
+        self.domain_knowledge_heuristic.setVisible(False)
+        self.mode_container.setVisible(True)
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', False)
+
+    def _on_domain_knowledge_modality_changed(self, modality):
+        if modality and self.domain_knowledge_direction_dropdown.currentText():
+            self.mode_container.setVisible(True)
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_modality', self.domain_knowledge_modality_dropdown.currentText())
+    
+    def _on_domain_knowledge_direction_changed(self, direction):
+        if direction and self.domain_knowledge_modality_dropdown.currentText():
+            self.mode_container.setVisible(True)
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_direction', self.domain_knowledge_direction_dropdown.currentText())
 
     def _on_site_table_cell_changed(self, row, column, table, site):
-
-        if column != 4:
+        if column != 4: # column 4 is the nan value column
             return
-        
+
         table.blockSignals(True)
         item = table.item(row, column)
         value = item.text()
 
-        if not float(value).is_integer():
+        if value == 'None' or value != 'None' and not float(value).is_integer():
             item.setText('None')
             table.blockSignals(False)  # Unblock signals after reverting
             return
 
         value = int(float(value))
-        tiff_layer = self.tiffs[site][row]
+        tiff_name = self.metadata[site]['table'].item(row, 0).text()
+        tiff_layer = next((tiff_data['layer'] for tiff_data in self.metadata[site]['tiffs'].values() if tiff_data['layer'].name() == tiff_name))
+        self.metadata[site]['tiffs'][tiff_layer.source()]['nan_value'] = value
 
         with rasterio.open(tiff_layer.source(), 'r+') as src:
             src.nodata = value
@@ -1117,20 +1402,19 @@ class GeoLABEL:
             provider.setUserNoDataValue(band, [QgsRasterRange(value, value)])
 
         tiff_layer.dataProvider().reloadData()
+        tiff_layer.setDataSource(tiff_layer.source(), tiff_layer.name(), tiff_layer.providerType())
         tiff_layer.triggerRepaint()
         self.interface.mapCanvas().refresh()
         item.setBackground(Qt.white)  # reset background color after editing
         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
         table.clearSelection()
-        self.tiffs_missing_nan[site] = [entry for entry in self.tiffs_missing_nan[site] if entry[0] != row] # removes the TIFF from the list of TIFFs missing no data values for that site
-        QgsMessageLog.logMessage(f'Cell changed at row {row}, column {column}: {item.text()}', 'GeoLABEL')
         self._check_tiffs_no_data()
 
     def _on_site_selected(self, site):
         if not site or site == roi_prompt:
             return
         
-        root = self.project.layerTreeRoot()
+        root = self.root
         group = root.findGroup(site)
         canvas = self.interface.mapCanvas()
         rect = QgsRectangle()
@@ -1191,9 +1475,9 @@ class GeoLABEL:
             if layer.name().endswith('_ROI') and layer.isEditable():
                 layer.commitChanges()
         
-        for site in self.sites:            
+        for site in self.metadata:            
             QgsMessageLog.logMessage(f'Processing site: {site}', 'GeoLABEL')
-            group = self.project.layerTreeRoot().findGroup(site)
+            group = self.root.findGroup(site)
             roi_layer = None
 
             for tree_layer in group.findLayers():
@@ -1206,9 +1490,10 @@ class GeoLABEL:
 
             polygon = json.loads(next(roi_layer.getFeatures()).geometry().asJson())
 
-            for tiff_layer in self.tiffs[site]:
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                tiff_layer = tiff_data['layer']
                 QgsMessageLog.logMessage(f'Applying ROI mask to TIFF layer: {tiff_layer.name()}', 'GeoLABEL')
-                path = tiff_layer.source()
+                path = tiff_source
 
                 with rasterio.open(path, 'r+') as src:
                     for _, window in src.block_windows(1):
@@ -1226,7 +1511,8 @@ class GeoLABEL:
         self.interface.mapCanvas().refresh()
 
     def _are_tiff_layers(self):
-        root = self.project.layerTreeRoot()
+        root = self.root
+
         if not root:
             return False
             
@@ -1235,8 +1521,9 @@ class GeoLABEL:
                 layer = layer_node.layer()
                 if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
                     return True
-        return False
 
+        return False
+    
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()
         for layer in layers.values():
@@ -1245,21 +1532,8 @@ class GeoLABEL:
                 canvas.setExtent(layer.extent())
                 canvas.refresh()
                 break
-
-    def _on_layer_added(self):
-        if self.is_open_project:
-            self.modalities_section.setVisible(self._are_tiff_layers())
-            QTimer.singleShot(100, self._populate_sites_tables)
-
-    def _on_layer_removed(self):
-        if self.is_open_project:
-            self.modalities_section.setVisible(self._are_tiff_layers())
-            QTimer.singleShot(100, self._populate_sites_tables)
-            self.sites_dropdown.clear()
-            self.sites_dropdown.addItem(roi_prompt)
-            self.sites_dropdown.addItems(self.sites)
     
-    def _on_layer_moved(self, parent, first, last): 
+    def _on_layer_moved(self, parent, first, last):
         # Use a QTimer to debounce the signals and update after the move is complete
         try:
             self._move_timer.stop()
@@ -1269,212 +1543,10 @@ class GeoLABEL:
         if self.is_open_project:
             self._move_timer = QTimer()
             self._move_timer.setSingleShot(True)
-            self._move_timer.timeout.connect(self._populate_sites_tables)
+            # self._move_timer.timeout.connect(self._populate_sites_tables)
+            self._move_timer.timeout.connect(lambda: QgsMessageLog.logMessage(f'Layer moved: {parent} {first} {last}', 'GeoLABEL'))
             self._move_timer.start(100)
     
-    def _patchify(self):
-        patch_size = self.patch_size_input.text().strip()
-
-        try:
-            patch_size = float(patch_size)
-
-            if patch_size <= 0 or any((patch_size / res) % 1 != 0 for res in self.resolutions):
-                if patch_size <= 0:
-                    self.patch_size_error.setText('Patch size must be positive.')
-                else:
-                    self.patch_size_error.setText('Patch size must be divisible by all resolutions.')
-
-                self.patch_size_error.setVisible(True)
-                return
-        except:
-            self.patch_size_error.setText('Patch size must be a number.')
-            self.patch_size_error.setVisible(True)
-            return
-
-        self.patch_size_error.setVisible(False)
-        self.patch_size = float(patch_size)
-        QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_size', str(self.patch_size))
-        self.site_patch_ids = {site: [] for site in self.sites} # initializes a dictionary to store patch IDs for each site separately
-        self.site_patch_layers = {site: None for site in self.sites} # initializes a dictionary to store the patch layers for each site separately
-        patch_renderer = self._create_patch_renderer() # creates a QgsCategorizedSymbolRenderer to style the patches based on their labels (e.g., different colors for positive, negative, and unlabeled patches)
-        QgsExpressionContextUtils.removeProjectVariable(self.project, 'focused_patch_id') # removes any existing focused patch variable to reset the state before patchification
-        # self.patch_size_label.setText(f'Patch size used for patchification: {self.patch_size} m')
-        # self.pixels_label.setVisible(False)  # hides the 'pixels' label after patchification since the patch size is now fixed and displayed in the patch_size_label
-        next_patch_id = 0 # initializes patch ID counter to ensure unique IDs across all sites
-
-        for site in self.sites:
-            for tiff_layer in self.tiffs[site]:
-                path = tiff_layer.source().split('|')[0]
-
-                with rasterio.open(path, 'r+') as src:
-                    masked = src.read(masked=True)  # masked by nodata
-                    window = get_data_window(masked)
-
-                    if window.width == src.width and window.height == src.height:
-                        continue  # nothing to crop
-
-                    data = src.read(window=window)
-                    transform = src.window_transform(window)
-                    profile = src.profile.copy()
-                    profile.update(height=window.height, width=window.width, transform=transform)
-
-                # write cropped copy, then replace original
-                tmp_path = path + '.tmp.tif'
-                with rasterio.open(tmp_path, 'w', **profile) as dst:
-                    dst.write(data)
-
-                os.replace(tmp_path, path)
-
-                tiff_layer.dataProvider().reloadData()
-                tiff_layer.triggerRepaint()
-
-            group = self.project.layerTreeRoot().findGroup(site)
-            extent = None
-
-            for tree_layer in group.findLayers():
-                layer = tree_layer.layer()
-
-                if layer.name() == f'{site}_ROI':
-                    extent = layer.extent()
-            
-            if not extent:
-                extent = QgsRectangle(self.tiffs[site][0].extent())
-
-                for tiff in self.tiffs[site][1:]:
-                    extent.combineExtentWith(tiff.extent())
-
-            # Create features for each patch
-            features = []
-            y = extent.yMaximum()  # Start from top
-
-            while y > extent.yMinimum():
-                x = extent.xMinimum()  # Start from left
-        
-                while x < extent.xMaximum():
-                    rect = QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)
-                    feature = QgsFeature()
-                    feature.setGeometry(QgsGeometry.fromRect(rect))
-                    features.append(feature)
-                    x += self.patch_size
-
-                y -= self.patch_size
-            
-            features = self._remove_no_data_patches(site, features) # removes patches that fall entirely within no data areas by checking the raster values for each patch and only keeping those that contain valid data
-            
-            for i, feature in enumerate(features):
-                feature.setAttributes([next_patch_id + i, 0])  # [patch_id, label]
-            
-            self.site_patch_ids[site] = list(range(next_patch_id, next_patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
-            next_patch_id += len(features)
-            QgsMessageLog.logMessage(f'Generated {len(features)} patches for site: {site}', 'GeoLABEL')
-
-            # Create fields
-            fields = QgsFields()
-            fields.append(QgsField(name='patch_id', type=QMetaType.Type.Int, typeName='integer'))
-            fields.append(QgsField(name='label', type=QMetaType.Type.Int, typeName='integer'))  # Field to store labels (e.g., 0 for unlabeled, 1 for positive, -1 for negative)
-            
-            # Create memory layer
-            layer = QgsVectorLayer(f'Polygon?crs={self.tiffs[site][0].crs().authid()}', 'temp', 'memory')
-            provider = layer.dataProvider()
-            provider.addAttributes(fields)
-            layer.updateFields()
-            provider.addFeatures(features)
-            
-            # Save to GeoJSON
-            self.patch_geojson_path = os.path.join(self.project_folder, f'{site}_patches.geojson')
-            save_options = QgsVectorFileWriter.SaveVectorOptions()
-            save_options.driverName = 'GeoJSON'
-            save_options.fileEncoding = 'UTF-8'
-
-            for tree_layer in group.findLayers():
-                if tree_layer.layer().name() == f'{site}_patches':
-                    group.removeLayer(tree_layer.layer()) # removes any existing patches layer for the site to prevent duplicates and ensure the latest patchification is displayed
-            
-            QgsVectorFileWriter.writeAsVectorFormatV3(layer, self.patch_geojson_path, QgsCoordinateTransformContext(), save_options)
-            layer = QgsVectorLayer(self.patch_geojson_path, f'{site}_patches', 'ogr') # adds the layer to QGIS
-            self.site_patch_layers[site] = layer # stores the reference to the patches layer for the site in the site_patch_layers dictionary for later use in labeling and table population
-            self.site_patch_layers[site].setRenderer(patch_renderer)
-            self.site_patch_layers[site].triggerRepaint()
-            self.project.addMapLayer(layer, False)
-            group.insertLayer(0, layer)
-            self.interface.setActiveLayer(layer) # sets the newly created patches layer as the active layer in QGIS
-
-        # self.interface.mapCanvas().setSelectionColor(Qt.yellow) # sets the selection color to yellow for better visibility of selected patches
-        # self.patches_layer.selectionChanged.connect(self._on_patch_selected) # connects to the signal that is emitted when a patch is selected in the map canvas
-        # self.identify_tool = QgsMapToolIdentifyFeature(self.interface.mapCanvas(), self.patches_layer) # creates a map tool that allows the user to click on patches in the map canvas to select them
-        # self.identify_tool.featureIdentified.connect(self._on_patch_selected) # connects the featureIdentified signal of the identify tool to the method that handles patch selection
-        # self.interface.mapCanvas().setMapTool(self.identify_tool) # sets the identify tool as the active map tool so that the user can click on patches to select them
-        self.num_patches = next_patch_id # stores the total number of patches generated across all sites to keep track of progress and for use in labeling and table population
-        self.patch_ids = range(self.num_patches) # stores the list of patch IDs for easy reference when updating labels based on user input in the table
-        QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL')
-        self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
-
-    def _remove_no_data_patches(self, site, features):
-        filtered_features = []
-        open_tiffs = [rasterio.open(tiff_layer.source().split('|')[0]) for tiff_layer in self.tiffs[site]] # opens all TIFF layers for the site using rasterio and stores the open dataset objects in a list for efficient access during patch filtering
-
-        for feature in features:
-            bbox = feature.geometry().boundingBox()
-            keep_patch = False
-
-            for src in open_tiffs:                
-                window = rasterio.windows.from_bounds(bbox.xMinimum(), bbox.yMinimum(), bbox.xMaximum(), bbox.yMaximum(), src.transform)
-                masks = src.read_masks(window=window, boundless=True)
-                valid_mask = np.any(masks > 0, axis=0)
-                valid_ratio = np.count_nonzero(valid_mask) / valid_mask.size
-
-                if valid_ratio >= 0.5:
-                    keep_patch = True
-                    break
-
-            if keep_patch:
-                filtered_features.append(feature)
-        
-        for src in open_tiffs:
-            src.close()
-
-        return filtered_features
-
-    def _populate_patch_table(self):
-        self.labeling_section.adjustSize()
-        self.num_batches = math.ceil(self.num_patches / 8) # batch size 8
-        QgsMessageLog.logMessage(f'Total patches generated across all sites: {self.num_patches}', 'GeoLABEL')
-        QgsMessageLog.logMessage(f'Number of batches to label (batch size 8): {self.num_batches}', 'GeoLABEL')
-
-        self.patchify_button.setVisible(False)
-        self._update_mode_visibility()
-
-        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {len(self.patches_labeled)}/{self.num_patches}')
-        self.patch_table.blockSignals(True)  # Block signals to prevent triggering itemChanged when populating the table
-        self.patch_table.setRowCount(self.num_patches)
-        self.patch_id_to_fid = {} # dictionary to map patch_id to feature internal ID for easy updates later
-        QgsMessageLog.logMessage(f'Populating patch table with {self.num_patches} patches', 'GeoLABEL')
-
-        for site in self.sites:
-            site_patches = list(self.site_patch_layers[site].getFeatures())
-
-            for patch in site_patches:
-                patch_id = patch['patch_id']
-                label = patch['label']
-                self.patch_id_to_fid[patch_id] = patch.id() # store the mapping of patch_id to feature ID
-                id_cell = QTableWidgetItem(str(patch_id))
-                id_cell.setFlags(id_cell.flags() ^ Qt.ItemIsEditable)  # makes patch_id column read-only
-                self.patch_table.setItem(patch_id, 0, id_cell)
-                label_cell = QTableWidgetItem(str(label))
-                self.patch_table.setItem(patch_id, 1, label_cell)
-                self._set_patch_row_color(patch_id, label)  # sets the initial row color based on the label value
-        
-        self.patch_table.blockSignals(False)  # Unblock signals after populating the table
-        self.patch_table.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Expanding)
-        self.patch_table.resizeColumnsToContents() # Shrink table to content width
-        total_width = self.patch_table.verticalHeader().width()
-        total_width += self.patch_table.horizontalHeader().length()
-        total_width += self.patch_table.frameWidth() * 2
-        total_width += self.patch_table.verticalScrollBar().sizeHint().width()
-        self.patch_table.setFixedWidth(total_width)
-        self._update_patches_table_max_height() # Adjust the maximum height of the patch table based on the number of patches and available space in the panel
-        self.labeling_section.adjustSize()
-
     def _on_mode_changed(self, text):
         self.mode = text
         QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', str(self.mode))
@@ -1505,7 +1577,7 @@ class GeoLABEL:
             subprocess.run(docker_command, capture_output=True, text=True, check=True)
     
     def _get_site_for_patch(self, patch_id):
-        for site in self.sites:
+        for site in self.metadata:
             if patch_id in self.site_patch_ids[site]:
                 return site
 
@@ -1543,27 +1615,28 @@ class GeoLABEL:
         self._remove_highlight(patch_id)
 
         # advance to next patch in batch
-        if patch_id not in self.current_batch_patches:
-            self.current_batch_patches.pop()
-            self.current_batch_patches.insert(self.current_idx_in_batch, patch_id)
+        if patch_id not in self.current_batch_patch_ids:
+            self.current_batch_patch_ids.pop()
+            self.current_batch_patch_ids.insert(self.current_idx_in_batch, patch_id)
         
-        QgsMessageLog.logMessage(f'Batch IDs: {self.current_batch_patches}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Batch IDs: {self.current_batch_patch_ids}', 'GeoLABEL')
         self.current_batch_labels.append(label_value)
         QgsMessageLog.logMessage(f'Batch labels: {self.current_batch_labels}', 'GeoLABEL')
         self.current_idx_in_batch += 1
-        self._save_labeling_progress() # saves the current batch and index to the project settings to preserve state across sessions
 
-        if self.current_idx_in_batch < len(self.current_batch_patches):
-            self._focus_patch(self.current_batch_patches[self.current_idx_in_batch])
+        if self.current_idx_in_batch < len(self.current_batch_patch_ids):
+            self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])
         else:
             self.current_batch += 1
             self.current_idx_in_batch = 0
-            self.current_batch_patches = []
+            self.current_batch_patch_ids = []
             self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {len(self.patches_labeled)}/{self.num_patches}')
 
             if self.current_batch < self.num_batches:
                 self._get_batch()  # load the next batch of patches to label
     
+        self._save_labeling_progress() # saves the current batch and index to the project settings to preserve state across sessions
+
     def _set_patch_row_color(self, row, label_value):
         if label_value == 1:
             bg = QColor(200, 255, 200)   # light green
@@ -1588,8 +1661,7 @@ class GeoLABEL:
     #     self.patch_table.scrollToItem(self.patch_table.item(patch_id, 0))
 
     def _get_batch(self):
-        QgsMessageLog.logMessage(f'Current batch patches: {self.current_batch_patches}', 'GeoLABEL')
-        if not self.current_batch_patches:
+        if not self.current_batch_patch_ids:
             unlabeled_patches = [pid for pid in self.patch_ids if pid not in self.patches_labeled]
 
             with open(os.path.join(self.project_folder, 'unlabeled_patches.json'), 'w') as f:
@@ -1597,19 +1669,20 @@ class GeoLABEL:
 
             docker_get_batch_command = [self.docker_path, 'exec', 'geolabel', 'python', 'get_batch.py']
             result = subprocess.run(docker_get_batch_command, capture_output=True, text=True)
-            self.current_batch_patches = json.loads(result.stdout.strip())
+            self.current_batch_patch_ids = json.loads(result.stdout.strip())
             self.current_batch_labels = []
             self.current_idx_in_batch = 0
 
-        QgsMessageLog.logMessage(f'Current batch patch IDs: {self.current_batch_patches}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Current batch patch IDs: {self.current_batch_patch_ids}', 'GeoLABEL')
         self._save_labeling_progress() # saves the current batch and index to the project settings to preserve state across sessions
-        self._focus_patch(self.current_batch_patches[self.current_idx_in_batch])  # Focus on the first patch in the batch
+        self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])  # Focus on the first patch in the batch
     
     def _save_labeling_progress(self):
-        QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_patches', json.dumps(self.current_batch_patches)) # saves the current batch of patches to the project settings to preserve state across sessions
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_patch_ids', json.dumps(self.current_batch_patch_ids)) # saves the current batch of patches to the project settings to preserve state across sessions
         QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_labels', json.dumps(self.current_batch_labels)) # saves the current batch of labels to the project settings to preserve state across sessions
         QgsExpressionContextUtils.setProjectVariable(self.project, 'current_idx_in_batch', str(self.current_idx_in_batch)) # saves the current index in batch to the project settings to preserve state across sessions
         QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch', str(self.current_batch)) # saves the current batch number to the project settings to preserve state across sessions
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'patches_labeled', json.dumps(self.patches_labeled)) # saves the list of labeled patches to the project settings to preserve state across sessions
 
     def _focus_patch(self, patch_id):
         QgsMessageLog.logMessage(f'Focusing on patch ID: {patch_id}', 'GeoLABEL')
@@ -1681,32 +1754,57 @@ class GeoLABEL:
         self.site_patch_layers[self._get_site_for_patch(patch_id)].triggerRepaint() # triggers a repaint of the patches layer for the site of the previously focused patch to remove the highlight
 
     def unload(self): # called when the plugin is unloaded (e.g., when QGIS is closed or the plugin is disabled)
-        self.is_unloaded = True
-        try:
-            self.project.projectSaved.disconnect(self._on_project_loaded)
-            self.project.readProject.disconnect(self._on_project_loaded)
-            self.project.cleared.disconnect(self._on_project_cleared)
-            self.project.layersAdded.disconnect(self._on_layer_added)
-            self.project.layersRemoved.disconnect(self._on_layer_removed)
-            
-            tree_model = self.interface.layerTreeView().layerTreeModel()
-            tree_model.rowsInserted.disconnect(self._on_layer_moved)
-            tree_model.rowsRemoved.disconnect(self._on_layer_moved)
-            tree_model.dataChanged.disconnect(self._on_tree_data_changed)
-        except:
-            pass
+        if hasattr(self, 'metadata'):
+            self._save_metadata()
 
+        self.is_unloaded = True
+        self._on_project_cleared()
+
+        self.project.projectSaved.disconnect(self._on_project_saved)
+        self.project.readProject.disconnect(self._on_project_loaded)
+        self.project.cleared.disconnect(self._on_project_cleared)
+        self.project.layersAdded.disconnect(self._on_layer_added)
+        self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].disconnect(self._on_layer_removed)
+        
+        tree_model = self.interface.layerTreeView().layerTreeModel()
+        # tree_model.rowsInserted.disconnect(self._on_layer_moved)
+        # tree_model.rowsRemoved.disconnect(self._on_layer_moved)
+        tree_model.dataChanged.disconnect(self._on_tree_data_changed)
+
+        while self.site_tables_layout.count():
+            child = self.site_tables_layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+
+        self._remove_panel_and_icon()
         self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
-        if self.panel:
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'focused_patch_id', -1)
+
+    def _on_project_cleared(self):
+        self.is_open_project = False
+        self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
+        self.folder_container.setVisible(False) # shows the folder button when a project is loaded
+        self.sites_label.setVisible(False)
+        self.domain_knowledge_container.setVisible(False)
+        self.modalities = []
+
+        while self.modality_tags_layout.count():
+            item = self.modality_tags_layout.takeAt(0)
+
+            w = item.widget()
+
+            if w:
+                w.deleteLater()
+
+    def _remove_panel_and_icon(self):
+        if hasattr(self, 'panel') and self.panel:
             self.interface.removeDockWidget(self.panel) # removes the panel from the interface
             self.panel.deleteLater() # deletes the panel widget to free up resources
             self.panel = None
 
-        if self.icon:
+        if hasattr(self, 'icon') and self.icon:
             self.interface.removeToolBarIcon(self.icon) # removes the toolbar icon from the interface
             self.interface.removePluginMenu('&GeoLABEL', self.icon) # removes the menu item from the plugin menu under the "GeoLABEL" submenu
             self.icon.deleteLater() # deletes the icon to free up resources
             self.icon = None
-
-        QgsExpressionContextUtils.setProjectVariable(self.project, 'focused_patch_id', -1)
