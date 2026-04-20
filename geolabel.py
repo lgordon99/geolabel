@@ -4,7 +4,7 @@ from qgis.gui import QgsMapToolIdentifyFeature
 from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer, QEvent, QObject
 from qgis.PyQt.QtGui import QIcon, QColor, QFontMetrics
 from qgis.PyQt.QtWidgets import QAction, QLabel, QVBoxLayout, QWidget, QDockWidget, QPushButton, QFileDialog, QComboBox, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractScrollArea, QGroupBox, QSizePolicy, QAbstractItemView, QCheckBox, QScrollArea, QApplication, QLineEdit, QRadioButton
-from rasterio.windows import get_data_window
+from rasterio.windows import from_bounds, get_data_window, Window
 import json
 import math
 import numpy as np
@@ -12,6 +12,7 @@ import os
 import random
 import rasterio
 import rasterio.features
+import rasterio.mask
 import shutil
 import subprocess
 
@@ -231,30 +232,6 @@ class GeoLABEL:
         roi_layout.addWidget(roi_done_button)
         roi_layout.addStretch()
 
-        ## PATCH SIZE ##
-        self.patch_size_container = QWidget()
-        patch_size_layout = QHBoxLayout(self.patch_size_container)
-        patch_size_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.patch_size_input = FocusLineEdit('')
-        self.patch_size_input.setFixedWidth(40)
-        self.patch_size_input.setFocusPolicy(Qt.StrongFocus)
-
-        self.patchify_button = QPushButton('Patchify')
-        self.patchify_button.setStyleSheet(self.button_style)
-        self.patchify_button.clicked.connect(self._patchify)
-
-        self.patch_size_error_message = QLabel('')
-        self.patch_size_error_message.setStyleSheet('color: red;')
-        self.patch_size_error_message.setVisible(False)
-
-        patch_size_layout.addWidget(QLabel('Patch size:'))
-        patch_size_layout.addWidget(self.patch_size_input)
-        patch_size_layout.addWidget(QLabel('m'))
-        patch_size_layout.addWidget(self.patchify_button)
-        patch_size_layout.addWidget(self.patch_size_error_message)
-        patch_size_layout.addStretch()
-
         ## DOMAIN KNOWLEDGE ##
         self.domain_knowledge_container = QWidget()
         domain_knowledge_layout = QVBoxLayout(self.domain_knowledge_container)
@@ -289,6 +266,11 @@ class GeoLABEL:
         self.domain_knowledge_direction_dropdown.addItems(['', 'high', 'low'])
         self.domain_knowledge_direction_dropdown.currentTextChanged.connect(self._on_domain_knowledge_direction_changed)
 
+        # self.rank_patches_button = QPushButton('Rank patches')
+        # self.rank_patches_button.setStyleSheet(self.button_style)
+        # self.rank_patches_button.clicked.connect(self._on_rank_patches_clicked)
+        # self.rank_patches_button.setVisible(False)
+
         domain_knowledge_heuristic_layout.addWidget(QLabel('If'))
         domain_knowledge_heuristic_layout.addWidget(self.domain_knowledge_modality_dropdown)
         domain_knowledge_heuristic_layout.addWidget(QLabel('values are'))
@@ -296,10 +278,42 @@ class GeoLABEL:
         domain_knowledge_heuristic_layout.addStretch()
         self.domain_knowledge_heuristic.setVisible(False)
 
-        domain_knowledge_layout.addLayout(domain_knowledge_header_layout)
         domain_knowledge_layout.addWidget(domain_knowledge_question)
+        domain_knowledge_layout.addLayout(domain_knowledge_header_layout)
         domain_knowledge_layout.addWidget(self.domain_knowledge_heuristic)
-        self.domain_knowledge_container.setVisible(False)
+
+        ## PATCH SIZE ##
+        self.patch_size_container = QWidget()
+        patch_size_layout = QVBoxLayout(self.patch_size_container)
+        patch_size_layout.setContentsMargins(0, 0, 0, 0)
+
+        patch_size_instruction_label = QLabel('Try to select a patch size such that no more than one object of interest appears in each patch.')
+        patch_size_instruction_label.setWordWrap(True)
+
+        patch_size_input_button_layout = QHBoxLayout()
+
+        self.patch_size_input = FocusLineEdit('')
+        self.patch_size_input.setFixedWidth(40)
+        self.patch_size_input.setFocusPolicy(Qt.StrongFocus)
+
+        self.patchify_button = QPushButton('Patchify')
+        self.patchify_button.setStyleSheet(self.button_style)
+        self.patchify_button.clicked.connect(self._patchify)
+
+        self.patch_size_error_message = QLabel('')
+        self.patch_size_error_message.setStyleSheet('color: red;')
+        self.patch_size_error_message.setVisible(False)
+
+        patch_size_layout.addWidget(patch_size_instruction_label)
+        patch_size_input_button_layout.addWidget(QLabel('Patch size:'))
+        patch_size_input_button_layout.addWidget(self.patch_size_input)
+        patch_size_input_button_layout.addWidget(QLabel('m'))
+        patch_size_input_button_layout.addWidget(self.patchify_button)
+        patch_size_input_button_layout.addWidget(self.patch_size_error_message)
+        patch_size_input_button_layout.addStretch()
+        patch_size_layout.addLayout(patch_size_input_button_layout)
+        patch_size_layout.addStretch()
+        self.patch_size_container.setVisible(False)
 
         ## MODE ##
         self.mode_container = QWidget()
@@ -319,8 +333,8 @@ class GeoLABEL:
         self.mode_container.setVisible(False)
 
         self.setup_layout.addWidget(self.sites_dropdown_container)
-        self.setup_layout.addWidget(self.patch_size_container)
         self.setup_layout.addWidget(self.domain_knowledge_container)
+        self.setup_layout.addWidget(self.patch_size_container)
         self.setup_layout.addWidget(self.mode_container)
 
         self.setup_box.setVisible(False)
@@ -450,18 +464,22 @@ class GeoLABEL:
             self.patch_size = patch_size
             self.patch_size_input.setText(patch_size)
 
-        if domain_knowledge_enabled:
-            self.domain_knowledge_yes.setChecked(True)
-            domain_knowledge_modality = self.scope.variable('domain_knowledge_modality')
-            domain_knowledge_direction = self.scope.variable('domain_knowledge_direction')
+        if domain_knowledge_enabled is not None:
+            if domain_knowledge_enabled:
+                self.domain_knowledge_yes.setChecked(True)
+                domain_knowledge_modality = self.scope.variable('domain_knowledge_modality')
+                domain_knowledge_direction = self.scope.variable('domain_knowledge_direction')
 
-            if domain_knowledge_modality:
-                self.domain_knowledge_modality_dropdown.setCurrentText(domain_knowledge_modality)
+                if domain_knowledge_modality:
+                    self.domain_knowledge_modality_dropdown.setCurrentText(domain_knowledge_modality)
 
-            if domain_knowledge_direction:
-                self.domain_knowledge_direction_dropdown.setCurrentText(value)
-        elif not domain_knowledge_enabled:
-            self.domain_knowledge_no.setChecked(True)
+                if domain_knowledge_direction:
+                    self.domain_knowledge_direction_dropdown.setCurrentText(domain_knowledge_direction)
+
+                if domain_knowledge_modality and domain_knowledge_direction:
+                    self.patch_size_container.setVisible(True)
+            elif not domain_knowledge_enabled:
+                self.domain_knowledge_no.setChecked(True)
 
         if mode:
             self.mode = mode
@@ -509,7 +527,7 @@ class GeoLABEL:
                             self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
 
                         if 'resolution' not in self.metadata[site]['tiffs'][layer.source()]:
-                            self.metadata[site]['tiffs'][layer.source()]['resolution'] = str(round(layer.rasterUnitsPerPixelX(), 2))
+                            self.metadata[site]['tiffs'][layer.source()]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
 
                         if 'nan_value' not in self.metadata[site]['tiffs'][layer.source()]:
                             self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
@@ -746,7 +764,7 @@ class GeoLABEL:
                     break
 
             self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
-            self.metadata[site]['tiffs'][layer.source()]['resolution'] = str(round(layer.rasterUnitsPerPixelX(), 2))
+            self.metadata[site]['tiffs'][layer.source()]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
             self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
             self._create_tiff_row(site, layer.source())
             self._update_sites_text()
@@ -779,6 +797,7 @@ class GeoLABEL:
             self.sites_label.setText(no_sites_text)
             self.modality_container.setVisible(False)
             self.sites_box.setVisible(False)
+            self.setup_box.setVisible(False)
 
     def _on_rows_inserted(self, parent, first, last):
         parent_node = self.tree_model.index2node(parent) if parent.isValid() else self.root
@@ -869,7 +888,7 @@ class GeoLABEL:
             self._set_cell_to_modality_dropdown(site, tiff_source, row_index)
 
         self.metadata[site]['table'].setCellWidget(row_index, 2, self._make_bands_checkboxes(site, tiff_source, row_index, num_bands)) # creates a cell widget with checkboxes for each band in the TIFF layer
-        self.metadata[site]['table'].setItem(row_index, 3, QTableWidgetItem(tiff_data['resolution']))
+        self.metadata[site]['table'].setItem(row_index, 3, QTableWidgetItem(str(tiff_data['resolution'])))
         self.metadata[site]['table'].setItem(row_index, 4, QTableWidgetItem(str(nan_value)))
 
         for column in range(self.metadata[site]['table'].columnCount()):
@@ -932,11 +951,12 @@ class GeoLABEL:
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(6)
 
-        self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = list(range(1, band_count + 1))
+        if not self.metadata[site]['tiffs'][tiff_source]['selected_bands']:
+            self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = list(range(1, band_count + 1))
 
         for band in range(1, band_count + 1):
             cb = QCheckBox(str(band))  # label is band number
-            cb.setChecked(True)
+            cb.setChecked(band in self.metadata[site]['tiffs'][tiff_source]['selected_bands'])
             cb.stateChanged.connect(lambda state, site=site, tiff_source=tiff_source, band=band: self._on_band_checkbox_changed(site, tiff_source, band, state))
             layout.addWidget(cb)
 
@@ -1007,11 +1027,90 @@ class GeoLABEL:
         self.sites_fix_label.setVisible(False)
         self.setup_box.setVisible(True)
 
+    def _on_site_table_cell_changed(self, row, column, table, site):
+        if column != 4: # column 4 is the nan value column
+            return
+
+        table.blockSignals(True)
+        item = table.item(row, column)
+        value = item.text()
+
+        if value == 'None' or value != 'None' and not float(value).is_integer():
+            item.setText('None')
+            table.blockSignals(False)  # Unblock signals after reverting
+            return
+
+        value = int(float(value))
+        tiff_name = self.metadata[site]['table'].item(row, 0).text()
+        tiff_layer = next((tiff_data['layer'] for tiff_data in self.metadata[site]['tiffs'].values() if tiff_data['layer'].name() == tiff_name))
+        self.metadata[site]['tiffs'][tiff_layer.source()]['nan_value'] = value
+
+        with rasterio.open(tiff_layer.source(), 'r+') as src:
+            src.nodata = value
+
+        provider = tiff_layer.dataProvider()
+
+        for band in range(1, provider.bandCount() + 1):
+            provider.setUseSourceNoDataValue(band, True)
+            provider.setUserNoDataValue(band, [QgsRasterRange(value, value)])
+
+        tiff_layer.dataProvider().reloadData()
+        tiff_layer.setDataSource(tiff_layer.source(), tiff_layer.name(), tiff_layer.providerType())
+        tiff_layer.triggerRepaint()
+        self.interface.mapCanvas().refresh()
+        item.setBackground(Qt.white)  # reset background color after editing
+        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        table.clearSelection()
+        self._check_tiffs_no_data()
 
     def _update_roi_dropdown(self):
         self.sites_dropdown.clear()
         self.sites_dropdown.addItem(roi_prompt)
         self.sites_dropdown.addItems(self.metadata.keys())
+
+    # DOMAIN KNOWLEDGE FUNCTIONS #
+
+    def _on_domain_knowledge_yes(self):
+        self.domain_knowledge_heuristic.setVisible(True)
+        self.mode_container.setVisible(False)
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', True)
+
+    def _on_domain_knowledge_no(self):
+        self.domain_knowledge_heuristic.setVisible(False)
+        self.mode_container.setVisible(True)
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', False)
+
+    def _on_domain_knowledge_modality_changed(self, modality):
+        if modality and self.domain_knowledge_direction_dropdown.currentText():
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_modality', self.domain_knowledge_modality_dropdown.currentText())
+
+        if modality and self.domain_knowledge_direction_dropdown.currentText():
+            self.patch_size_container.setVisible(True)
+        else:
+            self.patch_size_container.setVisible(False)
+
+    def _on_domain_knowledge_direction_changed(self, direction):
+        if direction and self.domain_knowledge_modality_dropdown.currentText():
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_direction', self.domain_knowledge_direction_dropdown.currentText())
+
+        if direction and self.domain_knowledge_modality_dropdown.currentText():
+            self.patch_size_container.setVisible(True)
+        else:
+            self.patch_size_container.setVisible(False)
+
+    def _on_rank_patches_clicked(self):
+        for site, site_data in self.metadata.items():
+            patch_layer = self.site_patch_layers[site]
+            domain_knowledge_modality_tiff_layer = next((tiff_data['layer'] for tiff_data in site_data['tiffs'].values() if tiff_data['modality'] == self.domain_knowledge_modality_dropdown.currentText()))
+            selected_band = site_data['tiffs'][domain_knowledge_modality_tiff_layer.source()]['selected_bands'][0]
+            QgsMessageLog.logMessage(f'Selected band: {selected_band}', 'GeoLABEL')
+
+            with rasterio.open(domain_knowledge_modality_tiff_layer.source()) as src:
+                for patch in patch_layer.getFeatures():
+                    arr, _ = rasterio.mask.mask(src, [json.loads(patch.geometry().asJson())], crop=True, indexes=selected_band, filled=False)
+                    QgsMessageLog.logMessage(f'Arr shape: {arr.shape}', 'GeoLABEL')
+
+        self.mode_container.setVisible(True)
 
     # PATCH FUNCTIONS # 
 
@@ -1033,8 +1132,6 @@ class GeoLABEL:
                 break
 
         if patches_exist:
-            self.domain_knowledge_container.setVisible(True)
-
             for site in self.metadata:
                 for tree_layer in self.root.findGroup(site).findLayers():
                     layer = tree_layer.layer()
@@ -1053,7 +1150,7 @@ class GeoLABEL:
 
         try:
             patch_size = float(patch_size)
-            resolutions = set(float(self.metadata[site]['tiffs'][tiff_source]['resolution']) for site in self.metadata for tiff_source in self.metadata[site]['tiffs'])
+            resolutions = set(self.metadata[site]['tiffs'][tiff_source]['resolution'] for site in self.metadata for tiff_source in self.metadata[site]['tiffs'])
 
             if patch_size <= 0 or any((patch_size / res) % 1 != 0 for res in resolutions):
                 if patch_size <= 0:
@@ -1080,11 +1177,11 @@ class GeoLABEL:
             for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
                 path = tiff_source.split('|')[0]
 
+                # CROP TIFF TO ONLY INCLUDE VALID DATA
                 with rasterio.open(path, 'r+') as src:
-                    masked = src.read(masked=True) # masks no data value
-                    window = get_data_window(masked)
+                    window = get_data_window(src.read(masked=True)) # masks no data value
 
-                    if window.width == src.width and window.height == src.height:
+                    if window.width == src.width and window.height == src.height: # if the extent of the valid data is the same as the extent of the entire raster, there is nothing to crop
                         continue  # nothing to crop
 
                     data = src.read(window=window)
@@ -1102,41 +1199,73 @@ class GeoLABEL:
                 tiff_data['layer'].dataProvider().reloadData()
                 tiff_data['layer'].triggerRepaint()
 
-            group = self.root.findGroup(site)
+            # GET EXTENT OF ALL TIFFS IN THE SITE
             extent = None
+            group = self.root.findGroup(site)
 
             for tree_layer in group.findLayers():
                 layer = tree_layer.layer()
 
+                # if there is a ROI layer, use its extent
                 if layer.name() == f'{site}_ROI':
                     extent = layer.extent()
 
-            if not extent:
+            if not extent: # if there is no ROI layer, use the extent of all TIFFs in the site
                 extent = QgsRectangle(self.metadata[site]['tiffs'][list(self.metadata[site]['tiffs'].keys())[0]]['layer'].extent())
 
                 for tiff_data in self.metadata[site]['tiffs'].values():
                     extent.combineExtentWith(tiff_data['layer'].extent())
 
-            # Create features for each patch
+            if self.domain_knowledge_yes.isChecked():
+                domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
+                domain_knowledge_modality_tiff_source = next((tiff_source for tiff_source in self.metadata[site]['tiffs'].keys() if self.metadata[site]['tiffs'][tiff_source]['modality'] == domain_knowledge_modality))
+                selected_band = self.metadata[site]['tiffs'][domain_knowledge_modality_tiff_source]['selected_bands'][0]
+                resolution = self.metadata[site]['tiffs'][domain_knowledge_modality_tiff_source]['resolution']
+
+                with rasterio.open(domain_knowledge_modality_tiff_source) as src:
+                    modality_tiff_x_origin = src.transform.c
+                    modality_tiff_y_origin = src.transform.f
+
+                start_x = modality_tiff_x_origin + math.floor((extent.xMinimum() - modality_tiff_x_origin) / resolution) * resolution
+                start_y = modality_tiff_y_origin + math.floor((extent.yMaximum() - modality_tiff_y_origin) / resolution) * resolution
+            else:
+                start_x = extent.xMinimum()
+                start_y = extent.yMaximum()
+
+            # CREATE FEATURES FOR EACH PATCH
             features = []
-            y = extent.yMaximum()  # Start from top
 
-            while y > extent.yMinimum():
-                x = extent.xMinimum()  # Start from left
-        
-                while x < extent.xMaximum():
-                    rect = QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)
+            for current_row in range(int(math.ceil((start_y - float(extent.yMinimum())) / self.patch_size))):
+                y = start_y - current_row * self.patch_size
+
+                for current_column in range(int(math.ceil((float(extent.xMaximum()) - start_x) / self.patch_size))):
+                    x = start_x + current_column * self.patch_size
                     feature = QgsFeature()
-                    feature.setGeometry(QgsGeometry.fromRect(rect))
+                    feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)))
                     features.append(feature)
-                    x += self.patch_size
 
-                y -= self.patch_size
+            features = self._remove_no_data_patches(site, features) # removes patches that contain > 50% no data
+            rank_indices = []
 
-            features = self._remove_no_data_patches(site, features) # removes patches that fall entirely within no data areas by checking the raster values for each patch and only keeping those that contain valid data
+            if self.domain_knowledge_yes.isChecked():
+                with rasterio.open(domain_knowledge_modality_tiff_source) as src:
+                    raster_window = Window(0, 0, src.width, src.height)
+
+                    for feature in features:
+                        patch = feature.geometry().boundingBox()
+                        patch_window = from_bounds(patch.xMinimum(), patch.yMinimum(), patch.xMaximum(), patch.yMaximum(), src.transform)
+                        clipped = patch_window.intersection(raster_window)
+                        array = src.read(selected_band, window=clipped, masked=True)
+                        assert array.shape == (clipped.height, clipped.width)
+                        rank_indices.append(float(array.max() - array.min()))
+
+                ranks = ((-np.array(rank_indices)).argsort().argsort() + 1).astype(int).tolist()
 
             for i, feature in enumerate(features):
-                feature.setAttributes([next_patch_id + i, 0])  # [patch_id, label]
+                if self.domain_knowledge_yes.isChecked():
+                    feature.setAttributes([next_patch_id + i, 0, rank_indices[i], ranks[i]]) # [patch_id, label, rank_index, rank]
+                else:
+                    feature.setAttributes([next_patch_id + i, 0])  # [patch_id, label]
 
             self.site_patch_ids[site] = list(range(next_patch_id, next_patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
             next_patch_id += len(features)
@@ -1146,6 +1275,10 @@ class GeoLABEL:
             fields = QgsFields()
             fields.append(QgsField(name='patch_id', type=QMetaType.Type.Int, typeName='integer'))
             fields.append(QgsField(name='label', type=QMetaType.Type.Int, typeName='integer'))  # Field to store labels (e.g., 0 for unlabeled, 1 for positive, -1 for negative)
+
+            if self.domain_knowledge_yes.isChecked():
+                fields.append(QgsField(name='rank_index', type=QMetaType.Type.Double, typeName='double'))
+                fields.append(QgsField(name='rank', type=QMetaType.Type.Int, typeName='integer'))
 
             # Create memory layer
             layer = QgsVectorLayer(f'Polygon?crs={self.metadata[site]['tiffs'][list(self.metadata[site]['tiffs'].keys())[0]]['layer'].crs().authid()}', 'temp', 'memory')
@@ -1173,11 +1306,6 @@ class GeoLABEL:
             group.insertLayer(0, layer)
             self.interface.setActiveLayer(layer) # sets the newly created patches layer as the active layer in QGIS
 
-        # self.interface.mapCanvas().setSelectionColor(Qt.yellow) # sets the selection color to yellow for better visibility of selected patches
-        # self.patches_layer.selectionChanged.connect(self._on_patch_selected) # connects to the signal that is emitted when a patch is selected in the map canvas
-        # self.identify_tool = QgsMapToolIdentifyFeature(self.interface.mapCanvas(), self.patches_layer) # creates a map tool that allows the user to click on patches in the map canvas to select them
-        # self.identify_tool.featureIdentified.connect(self._on_patch_selected) # connects the featureIdentified signal of the identify tool to the method that handles patch selection
-        # self.interface.mapCanvas().setMapTool(self.identify_tool) # sets the identify tool as the active map tool so that the user can click on patches to select them
         self.num_patches = next_patch_id  # stores the total number of patches generated across all sites to keep track of progress and for use in labeling and table population
         QgsExpressionContextUtils.setProjectVariable(self.project, 'num_patches', self.num_patches) # saves the total number of patches to the project settings to preserve state across sessions
         self.patch_ids = list(range(self.num_patches)) # stores the list of patch IDs for easy reference when updating labels based on user input in the table
@@ -1186,7 +1314,6 @@ class GeoLABEL:
         QgsExpressionContextUtils.setProjectVariable(self.project, 'num_batches', self.num_batches) # saves the total number of batches to the project settings to preserve state across sessions
         QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL')
         self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
-        self.domain_knowledge_container.setVisible(True)
 
     def _remove_no_data_patches(self, site, features):
         filtered_features = []
@@ -1250,64 +1377,6 @@ class GeoLABEL:
         self.patch_table.setFixedWidth(total_width)
         self._update_patches_table_max_height() # Adjust the maximum height of the patch table based on the number of patches and available space in the panel
         self.labeling_section.adjustSize()
-
-    # DOMAIN KNOWLEDGE FUNCTIONS #
-
-    def _on_domain_knowledge_yes(self):
-        self.domain_knowledge_heuristic.setVisible(True)
-        self.mode_container.setVisible(False)
-        QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', True)
-
-    def _on_domain_knowledge_no(self):
-        self.domain_knowledge_heuristic.setVisible(False)
-        self.mode_container.setVisible(True)
-        QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', False)
-
-    def _on_domain_knowledge_modality_changed(self, modality):
-        if modality and self.domain_knowledge_direction_dropdown.currentText():
-            self.mode_container.setVisible(True)
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_modality', self.domain_knowledge_modality_dropdown.currentText())
-
-    def _on_domain_knowledge_direction_changed(self, direction):
-        if direction and self.domain_knowledge_modality_dropdown.currentText():
-            self.mode_container.setVisible(True)
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_direction', self.domain_knowledge_direction_dropdown.currentText())
-
-    def _on_site_table_cell_changed(self, row, column, table, site):
-        if column != 4: # column 4 is the nan value column
-            return
-
-        table.blockSignals(True)
-        item = table.item(row, column)
-        value = item.text()
-
-        if value == 'None' or value != 'None' and not float(value).is_integer():
-            item.setText('None')
-            table.blockSignals(False)  # Unblock signals after reverting
-            return
-
-        value = int(float(value))
-        tiff_name = self.metadata[site]['table'].item(row, 0).text()
-        tiff_layer = next((tiff_data['layer'] for tiff_data in self.metadata[site]['tiffs'].values() if tiff_data['layer'].name() == tiff_name))
-        self.metadata[site]['tiffs'][tiff_layer.source()]['nan_value'] = value
-
-        with rasterio.open(tiff_layer.source(), 'r+') as src:
-            src.nodata = value
-
-        provider = tiff_layer.dataProvider()
-
-        for band in range(1, provider.bandCount() + 1):
-            provider.setUseSourceNoDataValue(band, True)
-            provider.setUserNoDataValue(band, [QgsRasterRange(value, value)])
-
-        tiff_layer.dataProvider().reloadData()
-        tiff_layer.setDataSource(tiff_layer.source(), tiff_layer.name(), tiff_layer.providerType())
-        tiff_layer.triggerRepaint()
-        self.interface.mapCanvas().refresh()
-        item.setBackground(Qt.white)  # reset background color after editing
-        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-        table.clearSelection()
-        self._check_tiffs_no_data()
 
     def _on_site_selected(self, site):
         if not site or site == roi_prompt:
@@ -1656,7 +1725,6 @@ class GeoLABEL:
         self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
         self.folder_container.setVisible(False) # shows the folder button when a project is loaded
         self.sites_label.setVisible(False)
-        self.domain_knowledge_container.setVisible(False)
         self.modalities = []
 
         if hasattr(self, 'metadata') and self.metadata:
