@@ -58,6 +58,7 @@ class GeoLABEL:
         self.root = self.project.layerTreeRoot()
         self.is_open_project = bool(self.project.fileName()) # returns True if a project is currently open (i.e., if the project has a file name), otherwise returns False
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
+        self.signals_connected = False
         self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 20px; }' # defines the style for section headers
         self.button_style = "QPushButton { border: 1px solid #ced4da; border-radius: 4px; padding: 6px 12px; background-color: #ffffff } QPushButton:hover { border-color: #3498db; color: #3498db; }"
         self.dropdown_style = """
@@ -314,8 +315,10 @@ class GeoLABEL:
 
         ## MODE ##
         self.mode_container = QWidget()
-        mode_layout = QHBoxLayout(self.mode_container)
+        mode_layout = QVBoxLayout(self.mode_container)
         mode_layout.setContentsMargins(0, 0, 0, 0)
+        mode_header_layout = QHBoxLayout()
+        mode_header_layout.setContentsMargins(0, 0, 0, 0)
 
         self.mode_dropdown = QComboBox()
         self.mode_dropdown.setStyleSheet(self.dropdown_style)
@@ -323,11 +326,42 @@ class GeoLABEL:
         self.mode_dropdown.setCurrentIndex(0)
         self.mode_dropdown.currentTextChanged.connect(self._on_mode_changed)
 
-        mode_layout.addWidget(QLabel('Mode:'))
-        mode_layout.addWidget(self.mode_dropdown)
-        mode_layout.addStretch(1)
+        mode_header_layout.addWidget(QLabel('Mode:'))
+        mode_header_layout.addWidget(self.mode_dropdown)
+        mode_header_layout.addStretch()
+
+        self.remote_container = QWidget()
+        remote_container_layout = QVBoxLayout(self.remote_container)
+        remote_container_layout.setContentsMargins(0, 0, 0, 0)
+
+        username_layout = QHBoxLayout()
+        username_input = QLineEdit()
+        username_input.setPlaceholderText('e.g. johndoe')
+        username_layout.addWidget(QLabel('Username:'))
+        username_layout.addWidget(username_input)
+
+        remote_host_layout = QHBoxLayout()
+        remote_host_input = QLineEdit()
+        remote_host_input.setPlaceholderText('e.g. login.rc.fas.harvard.edu')
+        remote_host_layout.addWidget(QLabel('Remote host:'))
+        remote_host_layout.addWidget(remote_host_input)
+
+        password_layout = QHBoxLayout()
+        password_input = QLineEdit()
+        password_input.setEchoMode(QLineEdit.Password)
+        password_layout.addWidget(QLabel('Password:'))
+        password_layout.addWidget(password_input)
+
+        remote_container_layout.addWidget(QLabel('Enter your login credentials to SSH.'))
+        remote_container_layout.addLayout(username_layout)
+        remote_container_layout.addLayout(remote_host_layout)
+        remote_container_layout.addLayout(password_layout)
+
+        mode_layout.addLayout(mode_header_layout)
+        mode_layout.addWidget(self.remote_container)
 
         self.mode_container.setVisible(False)
+        self.remote_container.setVisible(False)
 
         self.setup_layout.addWidget(self.sites_dropdown_container)
         self.setup_layout.addWidget(self.domain_knowledge_container)
@@ -392,7 +426,7 @@ class GeoLABEL:
         self.project.projectSaved.connect(self._on_project_saved) # connects the project's saved signal to the method that updates the project label
         self.project.readProject.connect(self._on_project_loaded) # connects the project's read signal to the method that updates the project label
         self.project.cleared.connect(self._on_project_cleared) # connects the project's cleared signal to the method that updates the project label
-
+        self.signals_connected = True
         self._update_patches_table_max_height()
 
     def eventFilter(self, obj, event):
@@ -1072,7 +1106,7 @@ class GeoLABEL:
 
     def _on_domain_knowledge_no(self):
         self.domain_knowledge_heuristic.setVisible(False)
-        self.mode_container.setVisible(True)
+        self.patch_size_container.setVisible(True)
         QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', False)
 
     def _on_domain_knowledge_modality_changed(self, modality):
@@ -1479,12 +1513,17 @@ class GeoLABEL:
     def _on_mode_changed(self, text):
         if text != 'Select...':
             self.mode = text
-            self.mode_container.setVisible(True)
-            self.start_labeling_button.setVisible(True)
-            self.labeling_section.setVisible(True)
+
+            if text == 'Remote':
+                self.remote_container.setVisible(True)
+            else:
+                self.remote_container.setVisible(False)
+                self.labeling_section.setVisible(True)
+                self.start_labeling_button.setVisible(True)
         else:
-            self.labeling_section.setVisible(False)
             self.mode = None
+            self.remote_container.setVisible(False)
+            self.labeling_section.setVisible(False)
 
         QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', self.mode)
 
@@ -1724,12 +1763,14 @@ class GeoLABEL:
         self.is_unloaded = True
         self._on_project_cleared()
 
-        self.project.projectSaved.disconnect(self._on_project_saved)
-        self.project.readProject.disconnect(self._on_project_loaded)
-        self.project.cleared.disconnect(self._on_project_cleared)
-        self.project.layersAdded.disconnect(self._on_layer_added)
-        self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].disconnect(self._on_layer_removed)
-        self.tree_model.rowsInserted.disconnect(self._on_rows_inserted)
+        if not self.signals_connected:
+            self.project.projectSaved.disconnect(self._on_project_saved)
+            self.project.readProject.disconnect(self._on_project_loaded)
+            self.project.cleared.disconnect(self._on_project_cleared)
+            self.project.layersAdded.disconnect(self._on_layer_added)
+            self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].disconnect(self._on_layer_removed)
+            self.tree_model.rowsInserted.disconnect(self._on_rows_inserted)
+            self.signals_connected = False
 
         # tree_model = self.interface.layerTreeView().layerTreeModel()
         # tree_model.dataChanged.disconnect(self._on_tree_data_changed)
@@ -1767,6 +1808,7 @@ class GeoLABEL:
 
         while self.site_tables_layout.count():
             child = self.site_tables_layout.takeAt(0)
+
             if child.widget():
                 child.widget().deleteLater()
 
