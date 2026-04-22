@@ -313,6 +313,22 @@ class GeoLABEL:
         patch_size_layout.addStretch()
         self.patch_size_container.setVisible(False)
 
+        ## ACTIVE LEARNING STRATEGY ##
+        self.active_learning_strategy_container = QWidget()
+        active_learning_strategy_layout = QHBoxLayout(self.active_learning_strategy_container)
+        active_learning_strategy_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.active_learning_strategy_dropdown = QComboBox()
+        self.active_learning_strategy_dropdown.setStyleSheet(self.dropdown_style)
+        self.active_learning_strategy_dropdown.addItems(['Select...', 'Random', 'Heuristic'])
+        self.active_learning_strategy_dropdown.setCurrentIndex(0)
+        self.active_learning_strategy_dropdown.currentTextChanged.connect(self._on_active_learning_strategy_changed)
+
+        active_learning_strategy_layout.addWidget(QLabel('Active learning strategy:'))
+        active_learning_strategy_layout.addWidget(self.active_learning_strategy_dropdown)
+        active_learning_strategy_layout.addStretch()
+        self.active_learning_strategy_container.setVisible(False)
+
         ## MODE ##
         self.mode_container = QWidget()
         mode_layout = QVBoxLayout(self.mode_container)
@@ -366,6 +382,7 @@ class GeoLABEL:
         self.setup_layout.addWidget(self.sites_dropdown_container)
         self.setup_layout.addWidget(self.domain_knowledge_container)
         self.setup_layout.addWidget(self.patch_size_container)
+        self.setup_layout.addWidget(self.active_learning_strategy_container)
         self.setup_layout.addWidget(self.mode_container)
 
         self.setup_box.setVisible(False)
@@ -467,7 +484,6 @@ class GeoLABEL:
         modalities = self.scope.variable('modalities')
         patch_size = self.scope.variable('patch_size')
         domain_knowledge_enabled = self.scope.variable('domain_knowledge_enabled')
-        QgsMessageLog.logMessage(f'Domain knowledge enabled: {domain_knowledge_enabled}', 'GeoLABEL')
         mode = self.scope.variable('mode')
         patch_ids = self.scope.variable('patch_ids')
         num_patches = self.scope.variable('num_patches')
@@ -477,6 +493,7 @@ class GeoLABEL:
         current_batch_labels = self.scope.variable('current_batch_labels')
         current_idx_in_batch = self.scope.variable('current_idx_in_batch')
         patches_labeled = self.scope.variable('patches_labeled')
+        active_learning_strategy = self.scope.variable('active_learning_strategy')
 
         self.metadata = json.loads(metadata) if metadata else {}
 
@@ -496,7 +513,8 @@ class GeoLABEL:
             self.patch_size_input.setText(patch_size)
 
         if domain_knowledge_enabled is not None:
-            if domain_knowledge_enabled:
+            if domain_knowledge_enabled == 'true' or domain_knowledge_enabled == True:
+                QgsMessageLog.logMessage('Domain knowledge enabled', 'GeoLABEL')
                 self.domain_knowledge_yes.setChecked(True)
                 domain_knowledge_modality = self.scope.variable('domain_knowledge_modality')
                 domain_knowledge_direction = self.scope.variable('domain_knowledge_direction')
@@ -509,8 +527,14 @@ class GeoLABEL:
 
                 if domain_knowledge_modality and domain_knowledge_direction:
                     self.patch_size_container.setVisible(True)
-            elif not domain_knowledge_enabled:
+            else:
+                QgsMessageLog.logMessage('Domain knowledge disabled', 'GeoLABEL')
                 self.domain_knowledge_no.setChecked(True)
+
+        if active_learning_strategy:
+            self.active_learning_strategy = active_learning_strategy
+            self.active_learning_strategy_dropdown.setCurrentText(active_learning_strategy)
+            self.active_learning_strategy_container.setVisible(True)
 
         if mode:
             self.mode = mode
@@ -551,7 +575,6 @@ class GeoLABEL:
                             for modality in self.modalities:
                                 if modality.lower() in layer.source().lower():
                                     self.metadata[site]['tiffs'][layer.source()]['modality'] = modality
-                                    QgsMessageLog.logMessage(f'Modality {modality} found in {layer.source()}', 'GeoLABEL')
                                     break
 
                         if 'selected_bands' not in self.metadata[site]['tiffs'][layer.source()]:
@@ -1101,7 +1124,7 @@ class GeoLABEL:
 
     def _on_domain_knowledge_yes(self):
         self.domain_knowledge_heuristic.setVisible(True)
-        self.mode_container.setVisible(False)
+        self.patch_size_container.setVisible(False)
         QgsExpressionContextUtils.setProjectVariable(self.project, 'domain_knowledge_enabled', True)
 
     def _on_domain_knowledge_no(self):
@@ -1155,7 +1178,7 @@ class GeoLABEL:
                         self.site_patch_layers[site] = layer
 
             self._populate_patch_table()
-            self.mode_container.setVisible(True)
+            self.active_learning_strategy_container.setVisible(True)
 
         return patches_exist
 
@@ -1345,7 +1368,7 @@ class GeoLABEL:
         QgsExpressionContextUtils.setProjectVariable(self.project, 'num_batches', self.num_batches) # saves the total number of batches to the project settings to preserve state across sessions
         QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL')
         self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
-        self.mode_container.setVisible(True)
+        self.active_learning_strategy_container.setVisible(True)
 
     def _remove_no_data_patches(self, site, features):
         filtered_features = []
@@ -1510,6 +1533,16 @@ class GeoLABEL:
 
         self.interface.mapCanvas().refresh()
 
+    def _on_active_learning_strategy_changed(self, text):
+        if text != 'Select...':
+            self.active_learning_strategy = text
+            self.mode_container.setVisible(True)
+        else:
+            self.active_learning_strategy = None
+            self.mode_container.setVisible(False)
+
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'active_learning_strategy', self.active_learning_strategy)
+
     def _on_mode_changed(self, text):
         if text != 'Select...':
             self.mode = text
@@ -1670,8 +1703,14 @@ class GeoLABEL:
     def _get_batch(self):
         if not self.current_batch_patch_ids:
             unlabeled_patch_ids = [pid for pid in self.patch_ids if pid not in self.patches_labeled]
-            unlabeled_patch_ranks = [self.site_patch_layers[self._get_site_for_patch(patch_id)].getFeature(self.patch_id_to_fid[patch_id])['rank'] for patch_id in unlabeled_patch_ids]
-            response = requests.post('http://localhost:8000/get_batch', json={'unlabeled_patch_ids': unlabeled_patch_ids, 'unlabeled_patch_ranks': unlabeled_patch_ranks})
+
+            if self.active_learning_strategy == 'Heuristic':
+                unlabeled_patch_ranks = [self.site_patch_layers[self._get_site_for_patch(patch_id)].getFeature(self.patch_id_to_fid[patch_id])['rank'] for patch_id in unlabeled_patch_ids]
+                response = requests.post('http://localhost:8000/get_batch', json={'active_learning_strategy': self.active_learning_strategy, 'unlabeled_patch_ids': unlabeled_patch_ids, 'unlabeled_patch_ranks': unlabeled_patch_ranks})
+            else:
+                unlabeled_patch_ranks = None
+                response = requests.post('http://localhost:8000/get_batch', json={'active_learning_strategy': self.active_learning_strategy, 'unlabeled_patch_ids': unlabeled_patch_ids})
+
             self.current_batch_patch_ids = response.json()['batch_patch_ids']
             self.current_batch_labels = []
             self.current_idx_in_batch = 0
