@@ -351,27 +351,54 @@ class GeoLABEL:
         remote_container_layout.setContentsMargins(0, 0, 0, 0)
 
         username_layout = QHBoxLayout()
-        username_input = QLineEdit()
-        username_input.setPlaceholderText('e.g. johndoe')
+        self.username_input = QLineEdit()
+        self.username_input.setPlaceholderText('e.g. johndoe')
+        self.username_input.textChanged.connect(self._on_username_changed)
         username_layout.addWidget(QLabel('Username:'))
-        username_layout.addWidget(username_input)
+        username_layout.addWidget(self.username_input)
 
-        remote_host_layout = QHBoxLayout()
-        remote_host_input = QLineEdit()
-        remote_host_input.setPlaceholderText('e.g. login.rc.fas.harvard.edu')
+        self.remote_host_container = QWidget()
+        remote_host_layout = QHBoxLayout(self.remote_host_container)
+        remote_host_layout.setContentsMargins(0, 0, 0, 0)
+        self.remote_host_input = QLineEdit()
+        self.remote_host_input.setPlaceholderText('e.g. login.rc.fas.harvard.edu')
+        self.remote_host_input.textChanged.connect(self._on_remote_host_changed)
         remote_host_layout.addWidget(QLabel('Remote host:'))
-        remote_host_layout.addWidget(remote_host_input)
+        remote_host_layout.addWidget(self.remote_host_input)
+        self.remote_host_container.setVisible(False)
 
-        password_layout = QHBoxLayout()
-        password_input = QLineEdit()
-        password_input.setEchoMode(QLineEdit.Password)
+        self.password_container = QWidget()
+        password_layout = QHBoxLayout(self.password_container)
+        password_layout.setContentsMargins(0, 0, 0, 0)
+        self.password_input = QLineEdit()
+        self.password_input.setEchoMode(QLineEdit.Password)
+        self.password_input.textChanged.connect(self._on_password_changed)
         password_layout.addWidget(QLabel('Password:'))
-        password_layout.addWidget(password_input)
+        password_layout.addWidget(self.password_input)
+        self.password_container.setVisible(False)
 
-        remote_container_layout.addWidget(QLabel('Enter your login credentials to SSH.'))
+        self.two_fa_code_container = QWidget()
+        two_fa_code_layout = QHBoxLayout(self.two_fa_code_container)
+        two_fa_code_layout.setContentsMargins(0, 0, 0, 0)
+        self.two_fa_code_input = QLineEdit()
+        self.two_fa_code_input.setPlaceholderText('e.g. 123456')
+        self.two_fa_code_input.textChanged.connect(self._on_two_fa_code_changed)
+        two_fa_code_layout.addWidget(QLabel('2FA code:'))
+        two_fa_code_layout.addWidget(self.two_fa_code_input)
+        self.two_fa_code_container.setVisible(False)
+
+        self.login_button = QPushButton('Login')
+        self.login_button.setStyleSheet(self.button_style)
+        self.login_button.clicked.connect(self._on_login_clicked)
+        self.login_button.setVisible(False)
+
+        remote_container_layout.addWidget(QLabel('Enter your SSH login credentials.'))
         remote_container_layout.addLayout(username_layout)
-        remote_container_layout.addLayout(remote_host_layout)
-        remote_container_layout.addLayout(password_layout)
+        remote_container_layout.addWidget(self.remote_host_container)
+        remote_container_layout.addWidget(self.password_container)
+        remote_container_layout.addWidget(self.two_fa_code_container)
+        remote_container_layout.addWidget(self.login_button)
+        remote_container_layout.addStretch()
 
         mode_layout.addLayout(mode_header_layout)
         mode_layout.addWidget(self.remote_container)
@@ -397,7 +424,6 @@ class GeoLABEL:
         self.start_labeling_button = QPushButton('Start labeling')
         self.start_labeling_button.setStyleSheet(self.button_style)
         self.start_labeling_button.clicked.connect(self._start_labeling)
-        self.start_labeling_button.setVisible(False)
 
         ## LABELING INSTRUCTIONS LABEL ##
         self.labeling_instructions_label = QLabel('Instructions: Label patches by entering values in the "Label" column below<br><span style="color: green;"><b>1 &harr; positive</b></span>, <span style="color: red;"><b>-1 &harr; negative</b></span>, <span style="color: gray;"><b>0 &harr; unlabeled</b></span>')
@@ -494,6 +520,8 @@ class GeoLABEL:
         current_idx_in_batch = self.scope.variable('current_idx_in_batch')
         patches_labeled = self.scope.variable('patches_labeled')
         active_learning_strategy = self.scope.variable('active_learning_strategy')
+        username = self.scope.variable('username')
+        remote_host = self.scope.variable('remote_host')
 
         self.metadata = json.loads(metadata) if metadata else {}
 
@@ -539,6 +567,14 @@ class GeoLABEL:
         if mode:
             self.mode = mode
             self.mode_dropdown.setCurrentIndex(self.mode_dropdown.findText(mode))
+
+        if username:
+            self.username = username
+            self.username_input.setText(username)
+
+        if remote_host:
+            self.remote_host = remote_host
+            self.remote_host_input.setText(remote_host)
 
         self.num_patches = int(num_patches) if num_patches else 0
         self.num_batches = int(num_batches) if num_batches else 0
@@ -1549,16 +1585,56 @@ class GeoLABEL:
 
             if text == 'Remote':
                 self.remote_container.setVisible(True)
+                self.labeling_section.setVisible(False)
             else:
                 self.remote_container.setVisible(False)
                 self.labeling_section.setVisible(True)
-                self.start_labeling_button.setVisible(True)
         else:
             self.mode = None
             self.remote_container.setVisible(False)
             self.labeling_section.setVisible(False)
 
         QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', self.mode)
+
+    # REMOTE LOGIN METHODS #
+    def _on_username_changed(self, text):
+        if text:
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'username', text)
+            self.remote_host_container.setVisible(True)
+        else:
+            self.remote_host_container.setVisible(False)
+            self.password_container.setVisible(False)
+            self.two_fa_code_container.setVisible(False)
+
+    def _on_remote_host_changed(self, text):
+        if text:
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'remote_host', text)
+            self.password_container.setVisible(True)
+        else:
+            self.password_container.setVisible(False)
+            self.two_fa_code_container.setVisible(False)
+
+    def _on_password_changed(self, text):
+        if text:
+            self.two_fa_code_container.setVisible(True)
+        else:
+            self.two_fa_code_container.setVisible(False)
+
+    def _on_two_fa_code_changed(self, text):
+        if text:
+            self.login_button.setVisible(True)
+        else:
+            self.login_button.setVisible(False)
+
+    def _on_login_clicked(self):
+        self._start_docker_container()
+        response = requests.post('http://localhost:8000/ssh_login', json={'username': self.username_input.text(),
+                                                                          'remote_host': self.remote_host_input.text(),
+                                                                          'password': self.password_input.text(),
+                                                                          'two_fa_code': self.two_fa_code_input.text(),
+                                                                          'project_name': self.project.baseName()})
+        if response.ok:
+            self.labeling_section.setVisible(True)
 
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()

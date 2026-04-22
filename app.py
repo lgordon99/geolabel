@@ -1,11 +1,24 @@
 from fastapi import FastAPI, Request
 import random
+import subprocess
 
 app = FastAPI()
 
 @app.get('/')
 def root():
     return {'status': 'The backend is online!'}
+
+@app.post('/ssh_login')
+async def ssh_login(request: Request):
+    data = await request.json()
+    username = data['username']
+    remote_host = data['remote_host']
+    password = data['password']
+    two_fa_code = data['two_fa_code']
+    project_name = data['project_name']
+    result = subprocess.run(['./ssh.exp', username, remote_host, password, two_fa_code, project_name], capture_output=True, text=True, check=True)
+
+    return {'status': 'SSH login successful!', 'result': result.stdout}
 
 @app.post('/get_batch')
 async def get_batch(request: Request):

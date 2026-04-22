@@ -1,0 +1,24 @@
+#!/usr/bin/expect -f
+
+# Process arguments
+set username [lindex $argv 0]
+set remote_host [lindex $argv 1]
+set password [lindex $argv 2]
+set 2fa_code [lindex $argv 3]
+set project_name [lindex $argv 4]
+
+# SSH login
+spawn ssh -o "StrictHostKeyChecking=no" $username@$remote_host
+expect "Password:"
+send "$password\r"
+expect "VerificationCode:"
+send "$2fa_code\r"
+expect "$ "
+
+# Execute the command
+send "touch this_worked.txt\r"
+expect "$ "
+
+# Exit the HPC
+send "exit\r"
+expect eof
