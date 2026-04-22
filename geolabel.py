@@ -268,11 +268,6 @@ class GeoLABEL:
         self.domain_knowledge_direction_dropdown.addItems(['', 'high', 'low'])
         self.domain_knowledge_direction_dropdown.currentTextChanged.connect(self._on_domain_knowledge_direction_changed)
 
-        # self.rank_patches_button = QPushButton('Rank patches')
-        # self.rank_patches_button.setStyleSheet(self.button_style)
-        # self.rank_patches_button.clicked.connect(self._on_rank_patches_clicked)
-        # self.rank_patches_button.setVisible(False)
-
         domain_knowledge_heuristic_layout.addWidget(QLabel('If'))
         domain_knowledge_heuristic_layout.addWidget(self.domain_knowledge_modality_dropdown)
         domain_knowledge_heuristic_layout.addWidget(QLabel('values are'))
@@ -487,8 +482,8 @@ class GeoLABEL:
             self.mode = mode
             self.mode_dropdown.setCurrentIndex(self.mode_dropdown.findText(mode))
 
-        self.num_patches = num_patches if num_patches else 0
-        self.num_batches = num_batches if num_batches else 0
+        self.num_patches = int(num_patches) if num_patches else 0
+        self.num_batches = int(num_batches) if num_batches else 0
         self.current_batch = current_batch if current_batch else 0
         self.current_batch_patch_ids = json.loads(current_batch_patch_ids) if current_batch_patch_ids else []
         self.current_batch_labels = json.loads(current_batch_labels) if current_batch_labels else []
@@ -751,29 +746,29 @@ class GeoLABEL:
             site = group_name
 
             if site not in self.metadata:
-                new_site = True
                 self.metadata[site] = {}
                 self.metadata[site]['tiffs'] = {}
                 self._update_roi_dropdown()
 
-            self.metadata[site]['tiffs'][layer.source()] = {}
-            self.metadata[site]['tiffs'][layer.source()]['layer'] = layer
-            self.metadata[site]['tiffs'][layer.source()]['modality'] = None
+            if layer.source() not in self.metadata[site]['tiffs']:
+                self.metadata[site]['tiffs'][layer.source()] = {}
+                self.metadata[site]['tiffs'][layer.source()]['layer'] = layer
+                self.metadata[site]['tiffs'][layer.source()]['modality'] = None
 
-            for modality in self.modalities:
-                if modality.lower() in layer.source().lower():
-                    self.metadata[site]['tiffs'][layer.source()]['modality'] = modality
-                    break
+                for modality in self.modalities:
+                    if modality.lower() in layer.source().lower():
+                        self.metadata[site]['tiffs'][layer.source()]['modality'] = modality
+                        break
 
-            self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
-            self.metadata[site]['tiffs'][layer.source()]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
-            self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
-            self._create_tiff_row(site, layer.source())
-            self._update_sites_text()
-            self.modality_container.setVisible(True)
-            QgsMessageLog.logMessage('Sites box visible', 'GeoLABEL')
-            self.sites_box.setVisible(True)
-            self._check_all_tiffs_have_modality()
+                self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
+                QgsMessageLog.logMessage('Selected bands cleared in on tiff added to group', 'GeoLABEL')
+                self.metadata[site]['tiffs'][layer.source()]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
+                self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
+                self._create_tiff_row(site, layer.source())
+                self._update_sites_text()
+                self.modality_container.setVisible(True)
+                self.sites_box.setVisible(True)
+                self._check_all_tiffs_have_modality()
 
     def _on_layer_removed(self, layers):
         for layer in layers:
@@ -967,14 +962,12 @@ class GeoLABEL:
         return container
 
     def _on_band_checkbox_changed(self, site, tiff_source, band, state):
-        current = set(self.metadata[site]['tiffs'][tiff_source]['selected_bands'])
-
         if state == Qt.Checked:
-            current.add(band)
+            self.metadata[site]['tiffs'][tiff_source]['selected_bands'].append(band)
         else:
-            current.discard(band)
+            self.metadata[site]['tiffs'][tiff_source]['selected_bands'].remove(band)
 
-        self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = sorted(current)
+        self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = sorted(self.metadata[site]['tiffs'][tiff_source]['selected_bands'])
 
     def _on_user_selected_tiff_modality(self, site, tiff_source, text):
         self.metadata[site]['tiffs'][tiff_source]['modality'] = text if text else None
@@ -1098,20 +1091,6 @@ class GeoLABEL:
         else:
             self.patch_size_container.setVisible(False)
 
-    def _on_rank_patches_clicked(self):
-        for site, site_data in self.metadata.items():
-            patch_layer = self.site_patch_layers[site]
-            domain_knowledge_modality_tiff_layer = next((tiff_data['layer'] for tiff_data in site_data['tiffs'].values() if tiff_data['modality'] == self.domain_knowledge_modality_dropdown.currentText()))
-            selected_band = site_data['tiffs'][domain_knowledge_modality_tiff_layer.source()]['selected_bands'][0]
-            QgsMessageLog.logMessage(f'Selected band: {selected_band}', 'GeoLABEL')
-
-            with rasterio.open(domain_knowledge_modality_tiff_layer.source()) as src:
-                for patch in patch_layer.getFeatures():
-                    arr, _ = rasterio.mask.mask(src, [json.loads(patch.geometry().asJson())], crop=True, indexes=selected_band, filled=False)
-                    QgsMessageLog.logMessage(f'Arr shape: {arr.shape}', 'GeoLABEL')
-
-        self.mode_container.setVisible(True)
-
     # PATCH FUNCTIONS # 
 
     def _check_patches_exist(self):
@@ -1142,6 +1121,7 @@ class GeoLABEL:
                         self.site_patch_layers[site] = layer
 
             self._populate_patch_table()
+            self.mode_container.setVisible(True)
 
         return patches_exist
 
@@ -1253,14 +1233,29 @@ class GeoLABEL:
             if self.domain_knowledge_yes.isChecked():
                 with rasterio.open(domain_knowledge_modality_tiff_source) as src:
                     raster_window = Window(0, 0, src.width, src.height)
+                    raster_bounds = src.bounds
 
                     for feature in features:
                         patch = feature.geometry().boundingBox()
-                        patch_window = from_bounds(patch.xMinimum(), patch.yMinimum(), patch.xMaximum(), patch.yMaximum(), src.transform)
+                        patch_right = patch.xMaximum()
+                        patch_left = patch.xMinimum()
+                        patch_top = patch.yMaximum()
+                        patch_bottom = patch.yMinimum()
+
+                        # check if the patch is outside the raster bounds
+                        if (patch_right <= raster_bounds.left or patch_left >= raster_bounds.right or patch_top <= raster_bounds.bottom or patch_bottom >= raster_bounds.top):
+                            rank_indices.append(-1)
+                            continue
+
+                        patch_window = from_bounds(patch_left, patch_bottom, patch_right, patch_top, src.transform)
                         clipped = patch_window.intersection(raster_window)
                         array = src.read(selected_band, window=clipped, masked=True)
                         assert array.shape == (clipped.height, clipped.width)
-                        rank_indices.append(float(array.max() - array.min()))
+
+                        if array.count() == 0: # if the raster contains only NaNs in the patch
+                            rank_indices.append(-1)
+                        else:
+                            rank_indices.append(float(array.max() - array.min()))
 
                 self.site_patch_ranks[site] = ((-np.array(rank_indices)).argsort().argsort() + 1).astype(int).tolist()
 
@@ -1482,10 +1477,16 @@ class GeoLABEL:
         self.interface.mapCanvas().refresh()
 
     def _on_mode_changed(self, text):
-        self.mode = text
-        QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', str(self.mode))
-        self.start_labeling_button.setVisible(True)
-        self.labeling_section.setVisible(True)
+        if text != 'Select...':
+            self.mode = text
+            self.mode_container.setVisible(True)
+            self.start_labeling_button.setVisible(True)
+            self.labeling_section.setVisible(True)
+        else:
+            self.labeling_section.setVisible(False)
+            self.mode = None
+
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', self.mode)
 
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()
@@ -1505,6 +1506,14 @@ class GeoLABEL:
         self.patch_table.setVisible(True)
         self._get_batch() # loads the first batch of patches to label
 
+    def _check_docker_running(self):
+        result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True)
+
+        if result.returncode != 0:
+            subprocess.run(['open', '-a', 'Docker'])
+            time.sleep(1)
+            self._check_docker_running()
+
     def _start_docker_container(self):
         self._stop_geolabel_container()
         docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel', '-p', '8000:8000', 'geolabel']
@@ -1522,8 +1531,9 @@ class GeoLABEL:
                 time.sleep(1)
 
     def _stop_geolabel_container(self):
-        docker_check_running_command = [self.docker_path, 'ps', '-q', '-f', 'name=geolabel'] # checks if any docker containers with 'geolabel' in their name are currently running
-        result = subprocess.run(docker_check_running_command, capture_output=True, text=True, check=True)
+        self._check_docker_running()
+        docker_check_container_running = [self.docker_path, 'ps', '-q', '-f', 'name=geolabel'] # checks if any docker containers with 'geolabel' in their name are currently running
+        result = subprocess.run(docker_check_container_running, capture_output=True, text=True, check=True)
 
         if result.stdout.strip(): # if there is any output, it means there are running containers with 'geolabel' in their name
             QgsMessageLog.logMessage('Stopping existing GeoLABEL Docker container(s)...', 'GeoLABEL')
@@ -1740,6 +1750,7 @@ class GeoLABEL:
         self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
         self.folder_container.setVisible(False) # shows the folder button when a project is loaded
         self.sites_label.setVisible(False)
+        self.labeling_section.setVisible(False)
         self.modalities = []
 
         if hasattr(self, 'metadata') and self.metadata:
