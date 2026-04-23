@@ -764,7 +764,6 @@ class GeoLABEL:
         modality_tag_layout.addWidget(modality_label)
         modality_tag_layout.addWidget(remove_modality_button)
         self.modality_tags_layout.addWidget(modality_tag)
-        QgsMessageLog.logMessage(f'Added {modality} modality tag', 'GeoLABEL')
 
     def _on_modality_removed(self, modality):
         self.modalities.remove(modality)
@@ -1664,7 +1663,7 @@ class GeoLABEL:
 
     def _start_docker_container(self):
         self._stop_geolabel_container()
-        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel', '-p', '8000:8000', 'geolabel']
+        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel_local', '-p', '8000:8000', 'geolabel_local']
         result = subprocess.run(docker_run_command, capture_output=True, text=True, check=True)
         QgsMessageLog.logMessage(f'Docker container started with ID {result.stdout.strip()}', 'GeoLABEL')
         online = False
@@ -1680,12 +1679,12 @@ class GeoLABEL:
 
     def _stop_geolabel_container(self):
         self._check_docker_running()
-        docker_check_container_running = [self.docker_path, 'ps', '-q', '-f', 'name=geolabel'] # checks if any docker containers with 'geolabel' in their name are currently running
+        docker_check_container_running = [self.docker_path, 'ps', '-q', '-f', 'name=geolabel_local'] # checks if any docker containers with 'geolabel' in their name are currently running
         result = subprocess.run(docker_check_container_running, capture_output=True, text=True, check=True)
 
         if result.stdout.strip(): # if there is any output, it means there are running containers with 'geolabel' in their name
-            QgsMessageLog.logMessage('Stopping existing GeoLABEL Docker container(s)...', 'GeoLABEL')
-            docker_command = [self.docker_path, 'rm', '-f', 'geolabel'] 
+            QgsMessageLog.logMessage('Stopping local GeoLABEL Docker container', 'GeoLABEL')
+            docker_command = [self.docker_path, 'rm', '-f', 'geolabel_local'] 
             subprocess.run(docker_command, capture_output=True, text=True, check=True)
 
     def _get_site_for_patch(self, patch_id):
