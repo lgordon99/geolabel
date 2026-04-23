@@ -7,18 +7,74 @@ set password [lindex $argv 2]
 set 2fa_code [lindex $argv 3]
 set project_name [lindex $argv 4]
 
-# SSH login
-spawn ssh -o "StrictHostKeyChecking=no" $username@$remote_host
+set remote_dir "geolabel_$project_name"
+
+# ---------------------------------------------------------
+# STEP 1: Start a Master SSH Connection (Background)
+# ---------------------------------------------------------
+# We create a socket file in /tmp to share the connection
+set socket_path "/tmp/ssh_mux_${remote_host}_22_${username}"
+
+# -M: Set up master socket
+# -S: Specify socket path
+# -f: Go to background after authentication
+# -N: Do not execute a remote command (just hold the connection)
+spawn ssh -M -S $socket_path -f -N -o "StrictHostKeyChecking=no" $username@$remote_host
+
 expect "Password:"
 send "$password\r"
+
 expect "VerificationCode:"
 send "$2fa_code\r"
-expect "$ "
 
-# Execute the command
-send "touch this_worked.txt\r"
-expect "$ "
-
-# Exit the HPC
-send "exit\r"
+# Wait for it to go to the background
 expect eof
+
+# ---------------------------------------------------------
+# STEP 2: Recreate the directory (Instant, no 2FA)
+# ---------------------------------------------------------
+# We use the existing socket (-S)
+spawn ssh -S $socket_path $username@$remote_host "rm -rf $remote_dir && mkdir $remote_dir"
+expect eof
+
+# ---------------------------------------------------------
+# STEP 3: Rsync the files (Instant, no 2FA)
+# ---------------------------------------------------------
+# We tell rsync to use ssh with the existing socket
+spawn rsync -avz -e "ssh -S $socket_path" app_remote.py RemoteDockerfile run_remote_container.sh $username@$remote_host:~/$remote_dir/
+set timeout -1
+expect eof
+
+# ---------------------------------------------------------
+# STEP 4: Run sbatch and wait for compute node
+# ---------------------------------------------------------
+set timeout 300 ;# Wait up to 5 minutes for the job to start
+spawn ssh -S $socket_path $username@$remote_host "
+    cd $remote_dir
+    # Send sbatch output to /dev/null so it doesn't print to the screen
+    sbatch run_remote_container.sh > /dev/null
+    
+    # Wait for the output file to be created and populated
+    while \[ ! -s remote_container.out \]; do
+        sleep 1
+    done
+    
+    # Print the compute node name
+    head -n 1 remote_container.out
+"
+expect -re "(.*)\r\n"
+set compute_node $expect_out(1,string)
+# Print it cleanly so the Python subprocess can read it
+puts "COMPUTE_NODE:$compute_node"
+expect eof
+
+# ---------------------------------------------------------
+# STEP 5: Open SSH tunnel to the compute node
+# ---------------------------------------------------------
+# We tell the existing master connection to start forwarding port 8000
+# -O forward: Request port forwarding on the master connection
+# -L 8000:$compute_node:8000: Forward local 8000 to compute_node:8000
+spawn ssh -S $socket_path -O forward -L 8000:$compute_node:8000 $username@$remote_host
+expect eof
+
+puts "TUNNEL_OPEN:8000"

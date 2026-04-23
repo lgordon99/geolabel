@@ -1,9 +1,8 @@
 FROM python:3.11-slim
 WORKDIR /backend
-RUN apt-get update && apt-get install -y expect openssh-client && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y expect openssh-client rsync && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir fastapi uvicorn
-COPY app_local.py .
-COPY ssh.exp .
+COPY app_local.py app_remote.py RemoteDockerfile run_remote_container.sh ssh.exp /backend/
 RUN chmod +x ssh.exp
 EXPOSE 8000
 CMD ["uvicorn", "app_local:app", "--host", "0.0.0.0", "--port", "8000"]

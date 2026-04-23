@@ -5,7 +5,7 @@ app = FastAPI()
 
 @app.get('/')
 def root():
-    return {'status': 'The backend is online!', 'torch': torch.__version__, 'cuda': torch.version.cuda, 'cuda_available': torch.cuda.is_available(), 'device_count': torch.cuda.device_count()}
+    return {'status': 'The remote backend is online!', 'torch': torch.__version__, 'cuda': torch.version.cuda, 'cuda_available': torch.cuda.is_available(), 'device_count': torch.cuda.device_count()}
 
 @app.post('/get_batch')
 async def get_batch(request: Request):

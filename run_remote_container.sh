@@ -4,12 +4,10 @@
 #SBATCH -t 10
 #SBATCH --mem 500
 #SBATCH --gres gpu:1
-#SBATCH -o output.out
+#SBATCH -o remote_container.out
 #SBATCH --account gajos_lab
 
-COMPUTE_NODE=$(hostname)
-echo "App is running on compute node: $COMPUTE_NODE"
-
+hostname
 podman system migrate
-podman build -f RemoteDockerfile -t geolabel .
-podman run --rm --device nvidia.com/gpu=all --name geolabel -p 8000:8000 geolabel
+podman build -f RemoteDockerfile -t geolabel_remote .
+podman run --rm --device nvidia.com/gpu=all --name geolabel_remote -p 8000:8000 geolabel_remote

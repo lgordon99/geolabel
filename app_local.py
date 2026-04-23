@@ -6,7 +6,7 @@ app = FastAPI()
 
 @app.get('/')
 def root():
-    return {'status': 'The backend is online!'}
+    return {'status': 'The local backend is online!'}
 
 @app.post('/ssh_login')
 async def ssh_login(request: Request):

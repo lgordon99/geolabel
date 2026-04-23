@@ -1634,6 +1634,7 @@ class GeoLABEL:
                                                                           'project_name': self.project.baseName()})
         if response.ok:
             self.labeling_section.setVisible(True)
+            QgsMessageLog.logMessage(response.json()['result'], 'GeoLABEL')
 
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()
@@ -1686,6 +1687,15 @@ class GeoLABEL:
             QgsMessageLog.logMessage('Stopping local GeoLABEL Docker container', 'GeoLABEL')
             docker_command = [self.docker_path, 'rm', '-f', 'geolabel_local'] 
             subprocess.run(docker_command, capture_output=True, text=True, check=True)
+
+    def _close_ssh_tunnel(self):
+        close_ssh_tunnel_command = [self.docker_path, 'exec', 'geolabel_local','ssh', '-S', f'/tmp/ssh_mux_{self.remote_host}_22_{self.username}', '-O', 'exit', f'{self.username}@{self.remote_host}']
+        result = subprocess.run(close_ssh_tunnel_command, capture_output=True, text=True)
+
+        if result.returncode == 0:
+            QgsMessageLog.logMessage('Remote connection closed', 'GeoLABEL')
+        else:
+            QgsMessageLog.logMessage(f'Output: {result.stdout}\nError: {result.stderr}', 'GeoLABEL')
 
     def _get_site_for_patch(self, patch_id):
         for site in self.metadata:
@@ -1911,6 +1921,7 @@ class GeoLABEL:
         if hasattr(self, 'metadata') and self.metadata:
             self._save_metadata()
 
+        self._close_ssh_tunnel() # closes the SSH tunnel to the remote host when the plugin is unloaded to free up system resources
         self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
         while self.modality_tags_layout.count():
