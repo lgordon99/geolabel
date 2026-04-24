@@ -60,7 +60,7 @@ class GeoLABEL:
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
         self.signals_connected = False
         self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 20px; }' # defines the style for section headers
-        self.button_style = "QPushButton { border: 1px solid #ced4da; border-radius: 4px; padding: 6px 12px; background-color: #ffffff } QPushButton:hover { border-color: #3498db; color: #3498db; }"
+        self.button_style = "QPushButton { border: 1px solid #ced4da; border-radius: 4px; padding: 6px 12px; background-color: #fba0e3 } QPushButton:hover { border-color: #3498db; color: #3498db; }"
         self.dropdown_style = """
             QComboBox { 
                 border: 1px solid #ced4da; 
@@ -489,12 +489,13 @@ class GeoLABEL:
         if self.icon:
             self.icon.setChecked(visible)
 
-    def _on_project_saved(self):
-        was_open = self.is_open_project
-        is_now_open = bool(self.project.fileName())
+    def _on_project_saved(self): 
+        if not self.is_unloaded:           
+            was_open = self.is_open_project
+            is_now_open = bool(self.project.fileName())
 
-        if not was_open and is_now_open:
-            self._on_project_loaded()   # first save only
+            if not was_open and is_now_open:
+                self._on_project_loaded()   # first save only
 
     def _on_project_loaded(self):        
         self.is_open_project = True
@@ -520,6 +521,7 @@ class GeoLABEL:
         current_idx_in_batch = self.scope.variable('current_idx_in_batch')
         patches_labeled = self.scope.variable('patches_labeled')
         active_learning_strategy = self.scope.variable('active_learning_strategy')
+        statistics = self.scope.variable('statistics')
         username = self.scope.variable('username')
         remote_host = self.scope.variable('remote_host')
 
@@ -567,6 +569,9 @@ class GeoLABEL:
         if mode:
             self.mode = mode
             self.mode_dropdown.setCurrentIndex(self.mode_dropdown.findText(mode))
+
+        if statistics:
+            self.statistics = json.loads(statistics)
 
         if username:
             self.username = username
@@ -799,11 +804,11 @@ class GeoLABEL:
         self._on_modality_removed(modality)
 
     def _update_domain_knowledge_modality_dropdown(self):
+        domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
         self.domain_knowledge_modality_dropdown.clear()
         self.domain_knowledge_modality_dropdown.addItem('')
         self.domain_knowledge_modality_dropdown.addItems(self.modalities)
 
-        domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
         index = self.domain_knowledge_modality_dropdown.findText(domain_knowledge_modality)
 
         if index >= 0:
@@ -853,7 +858,6 @@ class GeoLABEL:
                         break
 
                 self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
-                QgsMessageLog.logMessage('Selected bands cleared in on tiff added to group', 'GeoLABEL')
                 self.metadata[site]['tiffs'][layer.source()]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
                 self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
                 self._create_tiff_row(site, layer.source())
@@ -912,7 +916,7 @@ class GeoLABEL:
 
         self.metadata[site]['site_container'] = QWidget()
         site_container_layout = QVBoxLayout(self.metadata[site]['site_container'])
-        site_container_layout.setContentsMargins(10, 10, 10, 10)
+        site_container_layout.setContentsMargins(10, 5, 10, 5)
         site_label = QLabel(site)
         site_label.setStyleSheet('font-weight: bold; color: #2c3e50;')
         self.metadata[site]['table'] = QTableWidget()
@@ -939,7 +943,7 @@ class GeoLABEL:
         self.metadata[site]['table'].verticalHeader().setVisible(False) # hides the vertical header (row numbers) of the table
         self.metadata[site]['table'].setShowGrid(True)
         self.metadata[site]['table'].setAlternatingRowColors(True)
-        self.metadata[site]['table'].setStyleSheet(self.metadata[site]['table'].styleSheet() + "QTableWidget { alternate-background-color: #fafbfc; }")
+        self.metadata[site]['table'].setStyleSheet(self.metadata[site]['table'].styleSheet() + "QTableWidget { alternate-background-color: #e0e0e0; }")
         self.metadata[site]['table'].blockSignals(True)
         self.metadata[site]['table'].cellChanged.connect(lambda row, col, table=self.metadata[site]['table'], site=site: self._on_site_table_cell_changed(row, col, table, site))
 
@@ -1105,7 +1109,6 @@ class GeoLABEL:
                             self.sites_fix_label.setText(f'{tiff_data['layer'].name()} does not have a defined no data value. Enter a no data value to continue. Recommended: {rec_val}.')
                             self.sites_fix_label.setVisible(True)
                             cell = self.metadata[site]['table'].item(row, 4)
-                            cell.setBackground(light_red)
                             cell.setFlags(cell.flags() | Qt.ItemIsEditable)
                             self.metadata[site]['table'].blockSignals(False)
                             QTimer.singleShot(100, lambda: (self.metadata[site]['table'].activateWindow(), self.metadata[site]['table'].setFocus(), self.metadata[site]['table'].setCurrentItem(cell)))
@@ -1145,15 +1148,116 @@ class GeoLABEL:
         tiff_layer.setDataSource(tiff_layer.source(), tiff_layer.name(), tiff_layer.providerType())
         tiff_layer.triggerRepaint()
         self.interface.mapCanvas().refresh()
-        item.setBackground(Qt.white)  # reset background color after editing
         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
         table.clearSelection()
         self._check_tiffs_no_data()
+
+    # ROI METHODS #
 
     def _update_roi_dropdown(self):
         self.sites_dropdown.clear()
         self.sites_dropdown.addItem(roi_prompt)
         self.sites_dropdown.addItems(self.metadata.keys())
+
+    def _on_site_selected(self, site):
+        if not site or site == roi_prompt:
+            return
+
+        root = self.root
+        group = root.findGroup(site)
+        canvas = self.interface.mapCanvas()
+        rect = QgsRectangle()
+        rect.setMinimal()
+
+        for tree_layer in group.findLayers():
+            l = tree_layer.layer()
+            extent = canvas.mapSettings().layerExtentToOutputExtent(l, l.extent())
+            rect.combineExtentWith(extent)
+
+        canvas.setExtent(rect)
+        canvas.refresh()
+
+        site_folder = os.path.join(self.project_folder, site)
+        os.makedirs(site_folder, exist_ok=True)
+        roi_file_name = f'{site}_ROI'
+        roi_exists = False
+
+        for tree_layer in group.findLayers():
+            if tree_layer.layer().name() == roi_file_name:
+                roi_exists = True
+                layer = tree_layer.layer()
+                break
+
+        if roi_exists:
+            self.interface.setActiveLayer(layer)
+            self.interface.layerTreeView().setCurrentLayer(layer)
+            layer.startEditing()
+            QTimer.singleShot(100, lambda: self.interface.actionVertexTool().trigger())
+        else:
+            roi_path = os.path.join(site_folder, f'{roi_file_name}.geojson')
+            mem = QgsVectorLayer(f'Polygon?crs={self.project.crs().authid()}', roi_file_name, 'memory')
+            provider = mem.dataProvider()
+            provider.addAttributes([QgsField('id', QMetaType.Type.Int)])
+            mem.updateFields()
+            polygon_feature = QgsFeature(mem.fields())
+            polygon_feature.setGeometry(QgsGeometry.fromWkt('POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))')) # placeholder geometry, user will edit this to draw the actual ROI
+            provider.addFeature(polygon_feature)
+            save_options = QgsVectorFileWriter.SaveVectorOptions()
+            save_options.driverName = 'GeoJSON'
+            save_options.fileEncoding = 'UTF-8'
+            QgsVectorFileWriter.writeAsVectorFormatV3(mem, roi_path, QgsCoordinateTransformContext(), save_options)
+            layer = QgsVectorLayer(f'{roi_path}|geometrytype=Polygon', roi_file_name, 'ogr')
+            self.project.addMapLayer(layer, False)
+            group.addLayer(layer)
+            self.interface.setActiveLayer(layer)
+            self.interface.layerTreeView().setCurrentLayer(layer)
+            layer.startEditing()
+
+            for f in layer.getFeatures():
+                layer.deleteFeature(f.id())
+
+            QTimer.singleShot(100, lambda: self.interface.actionAddFeature().trigger())
+
+    def _on_roi_done_clicked(self):
+        # Save and stop editing any open ROI layers first
+        for layer in self.project.mapLayers().values():
+            if layer.name().endswith('_ROI') and layer.isEditable():
+                layer.commitChanges()
+
+        for site in self.metadata:            
+            QgsMessageLog.logMessage(f'Processing site: {site}', 'GeoLABEL')
+            group = self.root.findGroup(site)
+            roi_layer = None
+
+            for tree_layer in group.findLayers():
+                if tree_layer.layer().name() == f'{site}_ROI':
+                    roi_layer = tree_layer.layer()
+                    break
+
+            if not roi_layer:
+                continue
+
+            polygon = json.loads(next(roi_layer.getFeatures()).geometry().asJson())
+
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                tiff_layer = tiff_data['layer']
+                QgsMessageLog.logMessage(f'Applying ROI mask to TIFF layer: {tiff_layer.name()}', 'GeoLABEL')
+                path = tiff_source
+
+                with rasterio.open(path, 'r+') as src:
+                    for _, window in src.block_windows(1):
+                        data = src.read(window=window)
+                        mask = rasterio.features.geometry_mask([polygon], out_shape=(window.height, window.width), transform=src.window_transform(window), invert=False)
+
+                        for band in range(src.count):
+                            data[band][mask] = src.nodata
+
+                        src.write(data, window=window)
+
+                tiff_layer.dataProvider().reloadData()
+                tiff_layer.triggerRepaint()
+
+        self.interface.mapCanvas().refresh()
 
     # DOMAIN KNOWLEDGE FUNCTIONS #
 
@@ -1468,106 +1572,6 @@ class GeoLABEL:
         self._update_patches_table_max_height() # Adjust the maximum height of the patch table based on the number of patches and available space in the panel
         self.labeling_section.adjustSize()
 
-    def _on_site_selected(self, site):
-        if not site or site == roi_prompt:
-            return
-
-        root = self.root
-        group = root.findGroup(site)
-        canvas = self.interface.mapCanvas()
-        rect = QgsRectangle()
-        rect.setMinimal()
-
-        for tree_layer in group.findLayers():
-            l = tree_layer.layer()
-            extent = canvas.mapSettings().layerExtentToOutputExtent(l, l.extent())
-            rect.combineExtentWith(extent)
-
-        canvas.setExtent(rect)
-        canvas.refresh()
-
-        site_folder = os.path.join(self.project_folder, site)
-        os.makedirs(site_folder, exist_ok=True)
-        roi_file_name = f'{site}_ROI'
-        roi_exists = False
-
-        for tree_layer in group.findLayers():
-            if tree_layer.layer().name() == roi_file_name:
-                roi_exists = True
-                layer = tree_layer.layer()
-                break
-
-        if roi_exists:
-            self.interface.setActiveLayer(layer)
-            self.interface.layerTreeView().setCurrentLayer(layer)
-            layer.startEditing()
-            QTimer.singleShot(100, lambda: self.interface.actionVertexTool().trigger())
-        else:
-            roi_path = os.path.join(site_folder, f'{roi_file_name}.geojson')
-            mem = QgsVectorLayer(f'Polygon?crs={self.project.crs().authid()}', roi_file_name, 'memory')
-            provider = mem.dataProvider()
-            provider.addAttributes([QgsField('id', QMetaType.Type.Int)])
-            mem.updateFields()
-            polygon_feature = QgsFeature(mem.fields())
-            polygon_feature.setGeometry(QgsGeometry.fromWkt('POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))')) # placeholder geometry, user will edit this to draw the actual ROI
-            provider.addFeature(polygon_feature)
-            save_options = QgsVectorFileWriter.SaveVectorOptions()
-            save_options.driverName = 'GeoJSON'
-            save_options.fileEncoding = 'UTF-8'
-            QgsVectorFileWriter.writeAsVectorFormatV3(mem, roi_path, QgsCoordinateTransformContext(), save_options)
-            layer = QgsVectorLayer(f'{roi_path}|geometrytype=Polygon', roi_file_name, 'ogr')
-            self.project.addMapLayer(layer, False)
-            group.addLayer(layer)
-            self.interface.setActiveLayer(layer)
-            self.interface.layerTreeView().setCurrentLayer(layer)
-            layer.startEditing()
-
-            for f in layer.getFeatures():
-                layer.deleteFeature(f.id())
-
-            QTimer.singleShot(100, lambda: self.interface.actionAddFeature().trigger())
-
-    def _on_roi_done_clicked(self):
-        # Save and stop editing any open ROI layers first
-        for layer in self.project.mapLayers().values():
-            if layer.name().endswith('_ROI') and layer.isEditable():
-                layer.commitChanges()
-
-        for site in self.metadata:            
-            QgsMessageLog.logMessage(f'Processing site: {site}', 'GeoLABEL')
-            group = self.root.findGroup(site)
-            roi_layer = None
-
-            for tree_layer in group.findLayers():
-                if tree_layer.layer().name() == f'{site}_ROI':
-                    roi_layer = tree_layer.layer()
-                    break
-
-            if not roi_layer:
-                continue
-
-            polygon = json.loads(next(roi_layer.getFeatures()).geometry().asJson())
-
-            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                tiff_layer = tiff_data['layer']
-                QgsMessageLog.logMessage(f'Applying ROI mask to TIFF layer: {tiff_layer.name()}', 'GeoLABEL')
-                path = tiff_source
-
-                with rasterio.open(path, 'r+') as src:
-                    for _, window in src.block_windows(1):
-                        data = src.read(window=window)
-                        mask = rasterio.features.geometry_mask([polygon], out_shape=(window.height, window.width), transform=src.window_transform(window), invert=False)
-
-                        for band in range(src.count):
-                            data[band][mask] = src.nodata
-
-                        src.write(data, window=window)
-
-                tiff_layer.dataProvider().reloadData()
-                tiff_layer.triggerRepaint()
-
-        self.interface.mapCanvas().refresh()
-
     def _on_active_learning_strategy_changed(self, text):
         if text != 'Select...':
             self.active_learning_strategy = text
@@ -1648,11 +1652,52 @@ class GeoLABEL:
 
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
+        self._calculate_statistics() # calculates the statistics of the tiffs for each site
         self._start_docker_container()
         self.progress_label.setVisible(True)
         self.labeling_instructions_label.setVisible(True)
         self.patch_table.setVisible(True)
         self._get_batch() # loads the first batch of patches to label
+
+    def _calculate_statistics(self):
+        modality_pixels = {modality: [] for modality in self.modalities}
+
+        for site in self.metadata:
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                modality = tiff_data['modality']
+                selected_bands = tiff_data['selected_bands']
+
+                with rasterio.open(tiff_source) as src:
+                    data = src.read(selected_bands, masked=True)
+
+                    if not modality_pixels[modality]:
+                        modality_pixels[modality] = [[] for _ in selected_bands]
+
+                    for band_idx, band_data in enumerate(data):
+                        valid_pixels = band_data.compressed()
+                        modality_pixels[modality][band_idx].append(valid_pixels)
+
+        self.statistics = {}
+
+        for modality, band_pixel_lists in modality_pixels.items():
+            num_bands = len(band_pixel_lists)
+            means = np.zeros(num_bands)
+            stds = np.zeros(num_bands)
+
+            for band_idx, pixel_lists in enumerate(band_pixel_lists):
+                valid_pixels = np.concatenate(pixel_lists)
+
+                if len(valid_pixels) > 0:
+                    means[band_idx] = valid_pixels.mean()
+                    stds[band_idx] = valid_pixels.std()
+                else:
+                    means[band_idx] = np.nan
+                    stds[band_idx] = np.nan
+
+            self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist()}
+
+        QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL')
+        QgsExpressionContextUtils.setProjectVariable(self.project, 'statistics', json.dumps(self.statistics))
 
     def _check_docker_running(self):
         result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True)
@@ -1921,7 +1966,9 @@ class GeoLABEL:
         if hasattr(self, 'metadata') and self.metadata:
             self._save_metadata()
 
-        self._close_ssh_tunnel() # closes the SSH tunnel to the remote host when the plugin is unloaded to free up system resources
+        if hasattr(self, 'mode') and self.mode == 'remote':
+            self._close_ssh_tunnel() # closes the SSH tunnel to the remote host when the plugin is unloaded to free up system resources
+
         self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
         while self.modality_tags_layout.count():
@@ -1942,3 +1989,5 @@ class GeoLABEL:
 
         if focused_patch_id:
             self._remove_highlight(focused_patch_id)
+
+        self.metadata = {}
