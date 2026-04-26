@@ -1642,6 +1642,8 @@ class GeoLABEL:
         if response.ok:
             self.labeling_section.setVisible(True)
             QgsMessageLog.logMessage(response.json()['result'], 'GeoLABEL')
+            self.job_id = response.json()["job_id"]
+            QgsMessageLog.logMessage(f'Job ID: {response.json()["job_id"]}', 'GeoLABEL')
 
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()
@@ -1959,6 +1961,17 @@ class GeoLABEL:
 
         if hasattr(self, 'metadata') and self.metadata:
             self._save_metadata()
+
+        if hasattr(self, 'job_id') and self.job_id:
+            scancel_command = [self.docker_path, 'exec', 'geolabel_local', 'ssh', '-S', f'/tmp/ssh_mux_{self.remote_host}_22_{self.username}', f'{self.username}@{self.remote_host}', f'scancel {self.job_id}']
+            result = subprocess.run(scancel_command, capture_output=True, text=True, check=True)
+
+            if result.returncode == 0:
+                QgsMessageLog.logMessage(f'Job {self.job_id} canceled', 'GeoLABEL')
+            else:
+                QgsMessageLog.logMessage(f'Output: {result.stdout}\nError: {result.stderr}', 'GeoLABEL')
+
+            self.job_id = None
 
         self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 

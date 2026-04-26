@@ -28,13 +28,15 @@ async def ssh_login(request: Request):
     subprocess.run(['rsync', '-avz', '-e', f'ssh -S {socket_path}', 'app_remote.py', 'RemoteDockerfile', 'run_remote_container.sh', f'{username}@{remote_host}:~/{remote_dir}/'], check=True)
 
     # Submit job
-    sbatch_result = subprocess.run(['ssh', '-S', socket_path, f'{username}@{remote_host}', 'cd', remote_dir, '&&', 'sbatch', 'run_remote_container.sh', '>', '/dev/null', '&&', 'while', '[', '!', '-s', 'remote_container.out', '];', 'do', 'sleep', '1;', 'done', '&&', 'head', '-n', '1', 'remote_container.out'], capture_output=True, text=True, check=True)
-    compute_node = sbatch_result.stdout.strip()
+    sbatch_script = f'cd {remote_dir} && sbatch run_remote_container.sh && while [ ! -s remote_container.out ]; do sleep 1; done && head -n 1 remote_container.out'
+    sbatch_result = subprocess.run(['ssh', '-S', socket_path, f'{username}@{remote_host}', sbatch_script], capture_output=True, text=True, check=True).stdout.strip().split('\n')
+    job_id = sbatch_result[0].split()[-1]
+    compute_node = sbatch_result[1].strip()
 
     # Open SSH tunnel to the compute node
     subprocess.run(['ssh', '-S', socket_path, '-O', 'forward', '-L', f'9000:{compute_node}:8000', f'{username}@{remote_host}'], check=True)
 
-    return {'status': 'SSH login successful!', 'result': f'Tunnel opened to compute node {compute_node}'}
+    return {'status': 'SSH login successful!', 'result': f'Tunnel opened to compute node {compute_node}', 'job_id': job_id}
 
 @app.post('/get_batch')
 async def get_batch(request: Request):
