@@ -392,12 +392,16 @@ class GeoLABEL:
         self.login_button.clicked.connect(self._on_login_clicked)
         self.login_button.setVisible(False)
 
+        self.login_status_label = QLabel('')
+        self.login_status_label.setVisible(False)
+
         remote_container_layout.addWidget(QLabel('Enter your SSH login credentials.'))
         remote_container_layout.addLayout(username_layout)
         remote_container_layout.addWidget(self.remote_host_container)
         remote_container_layout.addWidget(self.password_container)
         remote_container_layout.addWidget(self.two_fa_code_container)
         remote_container_layout.addWidget(self.login_button)
+        remote_container_layout.addWidget(self.login_status_label)
         remote_container_layout.addStretch()
 
         mode_layout.addLayout(mode_header_layout)
@@ -1634,16 +1638,33 @@ class GeoLABEL:
 
     def _on_login_clicked(self):
         self._start_docker_container()
-        response = requests.post('http://localhost:8000/ssh_login', json={'username': self.username_input.text(),
-                                                                          'remote_host': self.remote_host_input.text(),
-                                                                          'password': self.password_input.text(),
-                                                                          'two_fa_code': self.two_fa_code_input.text(),
-                                                                          'project_name': self.project.baseName()})
-        if response.ok:
-            self.labeling_section.setVisible(True)
-            QgsMessageLog.logMessage(response.json()['result'], 'GeoLABEL')
-            self.job_id = response.json()["job_id"]
-            QgsMessageLog.logMessage(f'Job ID: {response.json()["job_id"]}', 'GeoLABEL')
+
+        tiff_paths = {site: list(self.metadata[site]['tiffs'].keys()) for site in self.metadata}
+        response = requests.post('http://localhost:8000/ssh_login',
+                                 json={'username': self.username_input.text(),
+                                       'remote_host': self.remote_host_input.text(),
+                                       'password': self.password_input.text(),
+                                       'two_fa_code': self.two_fa_code_input.text(),
+                                       'project_name': self.project.baseName(),
+                                       'tiff_paths': tiff_paths},
+                                 stream=True)
+
+        for line in response.iter_lines():
+            if line:
+                data = json.loads(line.decode('utf-8'))
+                self.login_status_label.setVisible(True)
+                QApplication.processEvents()
+                scroll_bar = self.panel.widget().verticalScrollBar()
+                scroll_bar.setValue(scroll_bar.maximum())
+
+                if 'step' in data:
+                    self.login_status_label.setText(data['step'])
+                    QApplication.processEvents()
+                elif 'status' in data:
+                    self.job_id = data['job_id']
+                    compute_node = data['compute_node']
+                    self.login_status_label.setText(f'Job ID: {self.job_id}, compute node: {compute_node}')
+                    self.labeling_section.setVisible(True)
 
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()
@@ -1714,7 +1735,20 @@ class GeoLABEL:
 
     def _start_docker_container(self):
         self._stop_geolabel_container()
-        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel_local', '-p', '8000:8000', 'geolabel_local']
+
+        volumes = set([self.project_folder])
+
+        for site in self.metadata:
+            for tiff_source in self.metadata[site]['tiffs']:
+                volumes.add(os.path.dirname(tiff_source))
+
+        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel_local', '-p', '8000:8000']
+
+        for volume in volumes:
+            docker_run_command.extend(['-v', f'{volume}:{volume}'])
+
+        docker_run_command.append('geolabel_local')
+
         result = subprocess.run(docker_run_command, capture_output=True, text=True, check=True)
         QgsMessageLog.logMessage(f'Docker container started with ID {result.stdout.strip()}', 'GeoLABEL')
         online = False
