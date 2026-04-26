@@ -10,7 +10,7 @@ set project_name [lindex $argv 4]
 set remote_dir "geolabel_$project_name"
 
 # ---------------------------------------------------------
-# STEP 1: Start a Master SSH Connection (Background)
+# Start a Master SSH Connection (Background)
 # ---------------------------------------------------------
 # We create a socket file in /tmp to share the connection
 set socket_path "/tmp/ssh_mux_${remote_host}_22_${username}"
@@ -28,11 +28,4 @@ expect "VerificationCode:"
 send "$2fa_code\r"
 
 # Wait for it to go to the background
-expect eof
-
-# ---------------------------------------------------------
-# STEP 2: Recreate the directory (Instant, no 2FA)
-# ---------------------------------------------------------
-# We use the existing socket (-S)
-spawn ssh -S $socket_path $username@$remote_host "rm -rf $remote_dir && mkdir $remote_dir"
 expect eof
