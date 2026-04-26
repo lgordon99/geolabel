@@ -60,7 +60,7 @@ class GeoLABEL:
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
         self.signals_connected = False
         self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 20px; }' # defines the style for section headers
-        self.button_style = "QPushButton { border: 1px solid #ced4da; border-radius: 4px; padding: 6px 12px; background-color: #fba0e3 } QPushButton:hover { border-color: #3498db; color: #3498db; }"
+        self.button_style = "QPushButton { border: none; border-radius: 4px; padding: 6px 12px; background-color: #ffccf9 } QPushButton:hover { background-color: #faa2f4; }"
         self.dropdown_style = """
             QComboBox { 
                 border: 1px solid #ced4da; 
@@ -461,6 +461,9 @@ class GeoLABEL:
         layout.addWidget(self.labeling_section)
 
         layout.addStretch(1) # adds a stretchable space at the bottom of the layout to push the content to the top
+
+        for button in container.findChildren(QPushButton):
+            button.setCursor(Qt.PointingHandCursor)
 
         # EVENTS
         if self.is_open_project:
@@ -943,7 +946,7 @@ class GeoLABEL:
         self.metadata[site]['table'].verticalHeader().setVisible(False) # hides the vertical header (row numbers) of the table
         self.metadata[site]['table'].setShowGrid(True)
         self.metadata[site]['table'].setAlternatingRowColors(True)
-        self.metadata[site]['table'].setStyleSheet(self.metadata[site]['table'].styleSheet() + "QTableWidget { alternate-background-color: #e0e0e0; }")
+        self.metadata[site]['table'].setStyleSheet(self.metadata[site]['table'].styleSheet() + "QTableWidget { alternate-background-color: #ebebeb; }")
         self.metadata[site]['table'].blockSignals(True)
         self.metadata[site]['table'].cellChanged.connect(lambda row, col, table=self.metadata[site]['table'], site=site: self._on_site_table_cell_changed(row, col, table, site))
 
@@ -1733,15 +1736,6 @@ class GeoLABEL:
             docker_command = [self.docker_path, 'rm', '-f', 'geolabel_local'] 
             subprocess.run(docker_command, capture_output=True, text=True, check=True)
 
-    def _close_ssh_tunnel(self):
-        close_ssh_tunnel_command = [self.docker_path, 'exec', 'geolabel_local','ssh', '-S', f'/tmp/ssh_mux_{self.remote_host}_22_{self.username}', '-O', 'exit', f'{self.username}@{self.remote_host}']
-        result = subprocess.run(close_ssh_tunnel_command, capture_output=True, text=True)
-
-        if result.returncode == 0:
-            QgsMessageLog.logMessage('Remote connection closed', 'GeoLABEL')
-        else:
-            QgsMessageLog.logMessage(f'Output: {result.stdout}\nError: {result.stderr}', 'GeoLABEL')
-
     def _get_site_for_patch(self, patch_id):
         for site in self.metadata:
             if patch_id in self.site_patch_ids[site]:
@@ -1965,9 +1959,6 @@ class GeoLABEL:
 
         if hasattr(self, 'metadata') and self.metadata:
             self._save_metadata()
-
-        if hasattr(self, 'mode') and self.mode == 'remote':
-            self._close_ssh_tunnel() # closes the SSH tunnel to the remote host when the plugin is unloaded to free up system resources
 
         self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
