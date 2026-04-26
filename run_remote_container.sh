@@ -9,4 +9,4 @@
 
 hostname
 podman build -f RemoteDockerfile -t geolabel_remote .
-podman run --rm --replace --device nvidia.com/gpu=all --name geolabel_remote -p 8000:8000 geolabel_remote
+podman run --rm --replace --device nvidia.com/gpu=all --name geolabel_remote -p 8000:8000 -v ./data:/backend/data/ geolabel_remote
