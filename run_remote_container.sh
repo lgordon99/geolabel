@@ -8,6 +8,5 @@
 #SBATCH --account gajos_lab
 
 hostname
-podman system migrate
 podman build -f RemoteDockerfile -t geolabel_remote .
-podman run --rm --device nvidia.com/gpu=all --name geolabel_remote -p 8000:8000 geolabel_remote
+podman run --rm --replace --device nvidia.com/gpu=all --name geolabel_remote -p 8000:8000 geolabel_remote
