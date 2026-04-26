@@ -4,6 +4,8 @@ import subprocess
 
 app = FastAPI()
 
+# ENDPOINTS #
+
 @app.get('/')
 def root():
     return {'status': 'The local backend is online!'}
@@ -16,9 +18,23 @@ async def ssh_login(request: Request):
     password = data['password']
     two_fa_code = data['two_fa_code']
     project_name = data['project_name']
-    result = subprocess.run(['./ssh.exp', username, remote_host, password, two_fa_code, project_name], capture_output=True, text=True, check=True)
+    socket_path = f'/tmp/ssh_mux_{remote_host}_22_{username}'
+    remote_dir = f'geolabel_{project_name}'
 
-    return {'status': 'SSH login successful!', 'result': result.stdout}
+    # Run the Expect script to establish the master SSH socket
+    subprocess.run(['./ssh.exp', username, remote_host, password, two_fa_code, project_name], check=True)
+
+    # Rsync files
+    subprocess.run(['rsync', '-avz', '-e', f'ssh -S {socket_path}', 'app_remote.py', 'RemoteDockerfile', 'run_remote_container.sh', f'{username}@{remote_host}:~/{remote_dir}/'], check=True)
+
+    # Submit job
+    sbatch_result = subprocess.run(['ssh', '-S', socket_path, f'{username}@{remote_host}', 'cd', remote_dir, '&&', 'sbatch', 'run_remote_container.sh', '>', '/dev/null', '&&', 'while', '[', '!', '-s', 'remote_container.out', '];', 'do', 'sleep', '1;', 'done', '&&', 'head', '-n', '1', 'remote_container.out'], capture_output=True, text=True, check=True)
+    compute_node = sbatch_result.stdout.strip()
+
+    # Open SSH tunnel to the compute node
+    subprocess.run(['ssh', '-S', socket_path, '-O', 'forward', '-L', f'9000:{compute_node}:8000', f'{username}@{remote_host}'], check=True)
+
+    return {'status': 'SSH login successful!', 'result': f'Tunnel opened to compute node {compute_node}'}
 
 @app.post('/get_batch')
 async def get_batch(request: Request):
