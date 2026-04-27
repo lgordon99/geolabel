@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 WORKDIR /backend
 RUN apt-get update && apt-get install -y expect openssh-client rsync && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir fastapi uvicorn
+RUN pip install --no-cache-dir fastapi requests uvicorn
 COPY app_local.py app_remote.py RemoteDockerfile run_remote_container.sh ssh.exp /backend/
 RUN chmod +x ssh.exp
 EXPOSE 8000
