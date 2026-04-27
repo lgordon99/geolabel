@@ -2,7 +2,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 import json
 import random
+import requests
 import subprocess
+import time
 
 app = FastAPI()
 
@@ -22,6 +24,7 @@ async def ssh_login(request: Request):
         password = data['password']
         two_fa_code = data['two_fa_code']
         project_name = data['project_name']
+        patch_paths = data['patch_paths']
         tiff_paths = data['tiff_paths']
 
         socket_path = f'/tmp/ssh_mux_{remote_host}_22_{username}'
@@ -41,10 +44,16 @@ async def ssh_login(request: Request):
         yield json.dumps({'step': 'Copying code files to the remote server...'}) + '\n'
         subprocess.run(rsync_command + ['app_remote.py', 'RemoteDockerfile', 'run_remote_container.sh', f'{username}@{remote_host}:~/{remote_dir}/'], check=True)
 
+        # Rsync patch GeoJSONs
+        yield json.dumps({'step': 'Copying patch GeoJSONs to the remote server...'}) + '\n'
+
+        for site, path in patch_paths.items():
+            subprocess.run(ssh_command + ['mkdir', '-p', f'{remote_dir}/data/{site}'], check=True)
+            subprocess.run(rsync_command + [path, f'{username}@{remote_host}:{remote_dir}/data/{site}'], check=True)
+
         # Rsync TIFFs
         for site, paths in tiff_paths.items():
             yield json.dumps({'step': f'Copying {site} TIFFs to the remote server...'}) + '\n'
-            subprocess.run(ssh_command + ['mkdir', '-p', f'{remote_dir}/data/{site}'], check=True)
 
             for path in paths:
                 subprocess.run(rsync_command + [path, f'{username}@{remote_host}:{remote_dir}/data/{site}'], check=True)
@@ -60,6 +69,19 @@ async def ssh_login(request: Request):
         yield json.dumps({'step': 'Opening tunnel to the compute node...'}) + '\n'
         subprocess.run(['ssh', '-S', socket_path, '-O', 'forward', '-L', f'9000:{compute_node}:8000', f'{username}@{remote_host}'], check=True)
 
+        # Check if the remote container is online
+        yield json.dumps({'step': 'Starting the remote container...'}) + '\n'
+        remote_container_online = False
+
+        while not remote_container_online:
+            try:
+                response = requests.get('http://localhost:9000/')
+
+                if response.ok:
+                    remote_container_online = True
+            except Exception:
+                time.sleep(1)
+
         yield json.dumps({'status': 'SSH login successful!', 'job_id': job_id, 'compute_node': compute_node}) + '\n'
 
     return StreamingResponse(run_login(), media_type='application/x-ndjson') # returns the response as a stream of JSON objects
@@ -67,16 +89,22 @@ async def ssh_login(request: Request):
 @app.post('/get_batch')
 async def get_batch(request: Request):
     data = await request.json()
-    active_learning_strategy = data['active_learning_strategy']
-    unlabeled_patch_ids = data['unlabeled_patch_ids']
-    batch_size = min(8, len(unlabeled_patch_ids))
+    mode = data['mode']
 
-    if active_learning_strategy == 'Random':
-        batch_patch_ids = random.sample(unlabeled_patch_ids, batch_size) # random sampling
-    elif active_learning_strategy == 'Heuristic':
-        unlabeled_patch_ranks = data['unlabeled_patch_ranks']
-        pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
-        pairs.sort(key=lambda x: x[1]) # sorting by ranks
-        batch_patch_ids = [patch_id for patch_id, _ in pairs[:batch_size]]
+    if mode == 'Local':
+        active_learning_strategy = data['active_learning_strategy']
+        unlabeled_patch_ids = data['unlabeled_patch_ids']
+        batch_size = min(8, len(unlabeled_patch_ids))
 
-    return {'batch_patch_ids': batch_patch_ids, 'unlabeled_patch_ids_length': len(unlabeled_patch_ids)} # returns the batch patch IDs in a JSON response
+        if active_learning_strategy == 'Random':
+            batch_patch_ids = random.sample(unlabeled_patch_ids, batch_size) # random sampling
+        elif active_learning_strategy == 'Heuristic':
+            unlabeled_patch_ranks = data['unlabeled_patch_ranks']
+            pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
+            pairs.sort(key=lambda x: x[1]) # sorting by ranks
+            batch_patch_ids = [patch_id for patch_id, _ in pairs[:batch_size]]
+    elif mode == 'Remote':
+        response = requests.post('http://localhost:9000/get_batch', json=data)
+        batch_patch_ids = response.json()['batch_patch_ids']
+
+    return {'batch_patch_ids': batch_patch_ids} # returns the batch patch IDs in a JSON response
