@@ -241,7 +241,7 @@ class GeoLABEL:
         domain_knowledge_layout.setContentsMargins(0, 0, 0, 0)
 
         ### DOMAIN KNOWLEDGE HEADER ###
-        domain_knowledge_header_layout = QHBoxLayout()        
+        domain_knowledge_header_layout = QHBoxLayout()
         self.domain_knowledge_yes = QRadioButton('Yes')
         self.domain_knowledge_yes.toggled.connect(self._on_domain_knowledge_yes)
         self.domain_knowledge_no = QRadioButton('No')
@@ -476,7 +476,6 @@ class GeoLABEL:
         self.project.projectSaved.connect(self._on_project_saved) # connects the project's saved signal to the method that updates the project label
         self.project.readProject.connect(self._on_project_loaded) # connects the project's read signal to the method that updates the project label
         self.project.cleared.connect(self._on_project_cleared) # connects the project's cleared signal to the method that updates the project label
-        self.signals_connected = True
         self._update_patches_table_max_height()
 
     def eventFilter(self, obj, event):
@@ -504,7 +503,7 @@ class GeoLABEL:
             if not was_open and is_now_open:
                 self._on_project_loaded()   # first save only
 
-    def _on_project_loaded(self):        
+    def _on_project_loaded(self):
         self.is_open_project = True
         self.scope = QgsExpressionContextUtils.projectScope(self.project)
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
@@ -551,7 +550,6 @@ class GeoLABEL:
 
         if domain_knowledge_enabled is not None:
             if domain_knowledge_enabled == 'true' or domain_knowledge_enabled == True:
-                QgsMessageLog.logMessage('Domain knowledge enabled', 'GeoLABEL')
                 self.domain_knowledge_yes.setChecked(True)
                 domain_knowledge_modality = self.scope.variable('domain_knowledge_modality')
                 domain_knowledge_direction = self.scope.variable('domain_knowledge_direction')
@@ -590,10 +588,10 @@ class GeoLABEL:
 
         self.num_patches = int(num_patches) if num_patches else 0
         self.num_batches = int(num_batches) if num_batches else 0
-        self.current_batch = current_batch if current_batch else 0
+        self.current_batch = int(current_batch) if current_batch else 0
         self.current_batch_patch_ids = json.loads(current_batch_patch_ids) if current_batch_patch_ids else []
         self.current_batch_labels = json.loads(current_batch_labels) if current_batch_labels else []
-        self.current_idx_in_batch = current_idx_in_batch if current_idx_in_batch else 0
+        self.current_idx_in_batch = int(current_idx_in_batch) if current_idx_in_batch else 0
         self.patch_ids = json.loads(patch_ids) if patch_ids else []
         self.patches_labeled = json.loads(patches_labeled) if patches_labeled else []
 
@@ -649,7 +647,7 @@ class GeoLABEL:
 
                 for site in self.metadata:
                     for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                        self._create_tiff_row(site, tiff_source)    
+                        self._create_tiff_row(site, tiff_source)
 
                 self._check_all_tiffs_have_modality()
                 self._update_roi_dropdown()
@@ -658,9 +656,9 @@ class GeoLABEL:
 
         self.project.layersAdded.connect(self._on_layer_added) # connects the project's layersAdded signal to update when new layers are added
         self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].connect(self._on_layer_removed) # connects the project's layersRemoved signal to update when layers are removed
-
         self.tree_model = self.interface.layerTreeView().layerTreeModel()
         self.tree_model.rowsInserted.connect(self._on_rows_inserted)
+        self.signals_connected = True
         # self.tree_model.dataChanged.connect(self._on_tree_data_changed)
 
     def _select_folder(self):
@@ -1488,7 +1486,7 @@ class GeoLABEL:
             provider.addFeatures(features)
 
             # Save to GeoJSON
-            self.patch_geojson_path = os.path.join(self.project_folder, f'{site}_patches.geojson')
+            patch_geojson_path = os.path.join(self.project_folder, f'{site}_patches.geojson')
             save_options = QgsVectorFileWriter.SaveVectorOptions()
             save_options.driverName = 'GeoJSON'
             save_options.fileEncoding = 'UTF-8'
@@ -1497,8 +1495,8 @@ class GeoLABEL:
                 if tree_layer.layer().name() == f'{site}_patches':
                     group.removeLayer(tree_layer.layer()) # removes any existing patches layer for the site to prevent duplicates and ensure the latest patchification is displayed
 
-            QgsVectorFileWriter.writeAsVectorFormatV3(layer, self.patch_geojson_path, QgsCoordinateTransformContext(), save_options)
-            layer = QgsVectorLayer(self.patch_geojson_path, f'{site}_patches', 'ogr') # adds the layer to QGIS
+            QgsVectorFileWriter.writeAsVectorFormatV3(layer, patch_geojson_path, QgsCoordinateTransformContext(), save_options)
+            layer = QgsVectorLayer(patch_geojson_path, f'{site}_patches', 'ogr') # adds the layer to QGIS
             self.site_patch_layers[site] = layer # stores the reference to the patches layer for the site in the site_patch_layers dictionary for later use in labeling and table population
             self.site_patch_layers[site].setRenderer(patch_renderer)
             self.site_patch_layers[site].triggerRepaint()
@@ -1639,6 +1637,7 @@ class GeoLABEL:
     def _on_login_clicked(self):
         self._start_docker_container()
 
+        patch_paths = {site: os.path.join(self.project_folder, f'{site}_patches.geojson') for site in self.metadata}
         tiff_paths = {site: list(self.metadata[site]['tiffs'].keys()) for site in self.metadata}
         response = requests.post('http://localhost:8000/ssh_login',
                                  json={'username': self.username_input.text(),
@@ -1646,6 +1645,7 @@ class GeoLABEL:
                                        'password': self.password_input.text(),
                                        'two_fa_code': self.two_fa_code_input.text(),
                                        'project_name': self.project.baseName(),
+                                       'patch_paths': patch_paths,
                                        'tiff_paths': tiff_paths},
                                  stream=True)
 
@@ -1678,8 +1678,11 @@ class GeoLABEL:
 
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
-        self._calculate_statistics() # calculates the statistics of the tiffs for each site
-        self._start_docker_container()
+        # self._calculate_statistics() # calculates the statistics of the tiffs for each site
+
+        if self.mode == 'Local':
+            self._start_docker_container()
+
         self.progress_label.setVisible(True)
         self.labeling_instructions_label.setVisible(True)
         self.patch_table.setVisible(True)
@@ -1736,6 +1739,9 @@ class GeoLABEL:
     def _start_docker_container(self):
         self._stop_geolabel_container()
 
+        # docker_build_command = [self.docker_path, 'build', '-f', 'LocalDockerfile', '-t', 'geolabel_local', '.']
+        # result = subprocess.run(docker_build_command, capture_output=True, text=True, check=False)
+        # QgsMessageLog.logMessage(f'Docker container built with ID {result.stdout.strip()}, error: {result.stderr.strip()}', 'GeoLABEL')
         volumes = set([self.project_folder])
 
         for site in self.metadata:
@@ -1764,13 +1770,34 @@ class GeoLABEL:
 
     def _stop_geolabel_container(self):
         self._check_docker_running()
-        docker_check_container_running = [self.docker_path, 'ps', '-q', '-f', 'name=geolabel_local'] # checks if any docker containers with 'geolabel' in their name are currently running
+        docker_check_container_running = [self.docker_path, 'ps', '-aq', '-f', 'name=geolabel_local'] # checks if any docker containers with 'geolabel' in their name are currently running
         result = subprocess.run(docker_check_container_running, capture_output=True, text=True, check=True)
 
         if result.stdout.strip(): # if there is any output, it means there are running containers with 'geolabel' in their name
             QgsMessageLog.logMessage('Stopping local GeoLABEL Docker container', 'GeoLABEL')
             docker_command = [self.docker_path, 'rm', '-f', 'geolabel_local'] 
             subprocess.run(docker_command, capture_output=True, text=True, check=True)
+
+    def _get_batch(self):
+        if not self.current_batch_patch_ids:
+            unlabeled_patch_ids = [pid for pid in self.patch_ids if pid not in self.patches_labeled]
+            post_dict = {'mode': self.mode, 'active_learning_strategy': self.active_learning_strategy, 'unlabeled_patch_ids': unlabeled_patch_ids}
+
+            if self.active_learning_strategy == 'Heuristic':
+                unlabeled_patch_ranks = [self.site_patch_layers[self._get_site_for_patch(patch_id)].getFeature(self.patch_id_to_fid[patch_id])['rank'] for patch_id in unlabeled_patch_ids]
+                post_dict['unlabeled_patch_ranks'] = unlabeled_patch_ranks
+
+            response = requests.post(f'http://localhost:8000/get_batch', json=post_dict)
+
+            self.current_batch_patch_ids = response.json()['batch_patch_ids']
+            self.current_batch_labels = []
+            self.current_idx_in_batch = 0
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_patch_ids', json.dumps(self.current_batch_patch_ids)) # saves the current batch of patches to the project settings to preserve state across sessions
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_labels', json.dumps(self.current_batch_labels)) # saves the current batch of labels to the project settings to preserve state across sessions
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'current_idx_in_batch', self.current_idx_in_batch) # saves the current index in batch to the project settings to preserve state across sessions
+
+        QgsMessageLog.logMessage(f'Current batch patch IDs: {self.current_batch_patch_ids}', 'GeoLABEL')
+        self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])  # Focus on the first patch in the batch
 
     def _get_site_for_patch(self, patch_id):
         for site in self.metadata:
@@ -1860,27 +1887,6 @@ class GeoLABEL:
     #     self.patch_table.selectRow(patch_id)  # Select the corresponding row in the table based on patch_id
     #     self.patch_table.scrollToItem(self.patch_table.item(patch_id, 0))
 
-    def _get_batch(self):
-        if not self.current_batch_patch_ids:
-            unlabeled_patch_ids = [pid for pid in self.patch_ids if pid not in self.patches_labeled]
-
-            if self.active_learning_strategy == 'Heuristic':
-                unlabeled_patch_ranks = [self.site_patch_layers[self._get_site_for_patch(patch_id)].getFeature(self.patch_id_to_fid[patch_id])['rank'] for patch_id in unlabeled_patch_ids]
-                response = requests.post('http://localhost:8000/get_batch', json={'active_learning_strategy': self.active_learning_strategy, 'unlabeled_patch_ids': unlabeled_patch_ids, 'unlabeled_patch_ranks': unlabeled_patch_ranks})
-            else:
-                unlabeled_patch_ranks = None
-                response = requests.post('http://localhost:8000/get_batch', json={'active_learning_strategy': self.active_learning_strategy, 'unlabeled_patch_ids': unlabeled_patch_ids})
-
-            self.current_batch_patch_ids = response.json()['batch_patch_ids']
-            self.current_batch_labels = []
-            self.current_idx_in_batch = 0
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_patch_ids', json.dumps(self.current_batch_patch_ids)) # saves the current batch of patches to the project settings to preserve state across sessions
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_labels', json.dumps(self.current_batch_labels)) # saves the current batch of labels to the project settings to preserve state across sessions
-            QgsExpressionContextUtils.setProjectVariable(self.project, 'current_idx_in_batch', self.current_idx_in_batch) # saves the current index in batch to the project settings to preserve state across sessions
-
-        QgsMessageLog.logMessage(f'Current batch patch IDs: {self.current_batch_patch_ids}', 'GeoLABEL')
-        self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])  # Focus on the first patch in the batch
-
     def _focus_patch(self, patch_id):
         QgsMessageLog.logMessage(f'Focusing on patch ID: {patch_id}', 'GeoLABEL')
         site = self._get_site_for_patch(patch_id)
@@ -1960,16 +1966,13 @@ class GeoLABEL:
 
     def unload(self): # called when the plugin is disabled, reloaded, or uninstalled
         self.is_unloaded = True
-        self._on_project_cleared()
 
-        if not self.signals_connected:
+        if self.signals_connected:
             self.project.projectSaved.disconnect(self._on_project_saved)
             self.project.readProject.disconnect(self._on_project_loaded)
             self.project.cleared.disconnect(self._on_project_cleared)
-            self.project.layersAdded.disconnect(self._on_layer_added)
-            self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].disconnect(self._on_layer_removed)
-            self.tree_model.rowsInserted.disconnect(self._on_rows_inserted)
-            self.signals_connected = False
+
+        self._on_plugin_reloaded()
 
         # tree_model = self.interface.layerTreeView().layerTreeModel()
         # tree_model.dataChanged.disconnect(self._on_tree_data_changed)
@@ -1985,7 +1988,7 @@ class GeoLABEL:
             self.icon.deleteLater() # deletes the icon to free up resources
             self.icon = None
 
-    def _on_project_cleared(self): # called when the project is cleared, a new project is selected, or the project is closed, but the plugin may still be loaded
+    def _on_plugin_reloaded(self):
         self.is_open_project = False
         self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
         self.folder_container.setVisible(False) # shows the folder button when a project is loaded
@@ -1993,12 +1996,18 @@ class GeoLABEL:
         self.labeling_section.setVisible(False)
         self.modalities = []
 
+        if self.signals_connected:
+            self.project.layersAdded.disconnect(self._on_layer_added)
+            self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].disconnect(self._on_layer_removed)
+            self.tree_model.rowsInserted.disconnect(self._on_rows_inserted)
+            self.signals_connected = False
+
         if hasattr(self, 'metadata') and self.metadata:
             self._save_metadata()
 
         if hasattr(self, 'job_id') and self.job_id:
             scancel_command = [self.docker_path, 'exec', 'geolabel_local', 'ssh', '-S', f'/tmp/ssh_mux_{self.remote_host}_22_{self.username}', f'{self.username}@{self.remote_host}', f'scancel {self.job_id}']
-            result = subprocess.run(scancel_command, capture_output=True, text=True, check=True)
+            result = subprocess.run(scancel_command, capture_output=True, text=True)
 
             if result.returncode == 0:
                 QgsMessageLog.logMessage(f'Job {self.job_id} canceled', 'GeoLABEL')
@@ -2009,6 +2018,16 @@ class GeoLABEL:
 
         self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
+        focused_patch_id = QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id')
+        QgsMessageLog.logMessage(f'Focused patch ID: {focused_patch_id}', 'GeoLABEL')
+
+        if focused_patch_id:
+            self._remove_highlight(focused_patch_id)
+
+    def _on_project_cleared(self): # called when the project is cleared, a new project is selected, or the project is closed, but the plugin may still be loaded
+        self._on_plugin_reloaded()
+
+        # Reset UI elements
         while self.modality_tags_layout.count():
             item = self.modality_tags_layout.takeAt(0)
             w = item.widget()
@@ -2022,10 +2041,20 @@ class GeoLABEL:
             if child.widget():
                 child.widget().deleteLater()
 
-        focused_patch_id = QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id')
-        QgsMessageLog.logMessage(f'Focused patch ID: {focused_patch_id}', 'GeoLABEL')
+        self.domain_knowledge_yes.setAutoExclusive(False)
+        self.domain_knowledge_no.setAutoExclusive(False)
+        self.domain_knowledge_yes.setChecked(False)
+        self.domain_knowledge_no.setChecked(False)
+        self.domain_knowledge_yes.setAutoExclusive(True)
+        self.domain_knowledge_no.setAutoExclusive(True)
 
-        if focused_patch_id:
-            self._remove_highlight(focused_patch_id)
+        self.patch_size_input.setText('')
+        self.patchify_button.setVisible(True)
+
+        self.active_learning_strategy_dropdown.setCurrentIndex(0)
+        self.active_learning_strategy_container.setVisible(False)
+
+        self.mode_dropdown.setCurrentIndex(0)
 
         self.metadata = {}
+        QgsExpressionContextUtils.setProjectVariables(self.project, {})
