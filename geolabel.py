@@ -528,6 +528,7 @@ class GeoLABEL:
         patches_labeled = self.scope.variable('patches_labeled')
         active_learning_strategy = self.scope.variable('active_learning_strategy')
         statistics = self.scope.variable('statistics')
+        QgsMessageLog.logMessage(f'Statistics loaded: {statistics}', 'GeoLABEL')
         username = self.scope.variable('username')
         remote_host = self.scope.variable('remote_host')
 
@@ -535,7 +536,6 @@ class GeoLABEL:
 
         if modalities:
             self.modalities = json.loads(modalities)
-            QgsMessageLog.logMessage(f'Modalities loaded: {self.modalities}', 'GeoLABEL')
 
             for modality in self.modalities:
                 self._create_modality_tag(modality)
@@ -577,6 +577,8 @@ class GeoLABEL:
 
         if statistics:
             self.statistics = json.loads(statistics)
+        else:
+            self.statistics = {}
 
         if username:
             self.username = username
@@ -654,12 +656,12 @@ class GeoLABEL:
                 self._check_patches_exist()
                 self._zoom_to_first_tiff()
 
-        self.project.layersAdded.connect(self._on_layer_added) # connects the project's layersAdded signal to update when new layers are added
-        self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].connect(self._on_layer_removed) # connects the project's layersRemoved signal to update when layers are removed
-        self.tree_model = self.interface.layerTreeView().layerTreeModel()
-        self.tree_model.rowsInserted.connect(self._on_rows_inserted)
-        self.signals_connected = True
-        # self.tree_model.dataChanged.connect(self._on_tree_data_changed)
+            self.project.layersAdded.connect(self._on_layer_added) # connects the project's layersAdded signal to update when new layers are added
+            self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].connect(self._on_layer_removed) # connects the project's layersRemoved signal to update when layers are removed
+            self.tree_model = self.interface.layerTreeView().layerTreeModel()
+            self.tree_model.rowsInserted.connect(self._on_rows_inserted)
+            self.signals_connected = True
+            # self.tree_model.dataChanged.connect(self._on_tree_data_changed)
 
     def _select_folder(self):
         self.project_folder = QFileDialog.getExistingDirectory(self.panel, 'Select project folder', self.project.fileName()) # opens a dialog to select a folder, starting in the directory of the currently open project
@@ -1373,6 +1375,7 @@ class GeoLABEL:
 
                 # write cropped copy, then replace original
                 tmp_path = path + '.tmp.tif'
+
                 with rasterio.open(tmp_path, 'w', **profile) as dst:
                     dst.write(data)
 
@@ -1397,6 +1400,47 @@ class GeoLABEL:
 
                 for tiff_data in self.metadata[site]['tiffs'].values():
                     extent.combineExtentWith(tiff_data['layer'].extent())
+
+            # PAD TIFFS TO MATCH EXTENT
+            extent_left = math.floor(extent.xMinimum())
+            extent_right = math.ceil(extent.xMaximum())
+            extent_bottom = math.floor(extent.yMinimum())
+            extent_top = math.ceil(extent.yMaximum())
+            width_remainder = (extent_right - extent_left) % self.patch_size
+            height_remainder = (extent_top - extent_bottom) % self.patch_size
+
+            if width_remainder != 0:
+                extent_right += self.patch_size - width_remainder
+
+            if height_remainder != 0:
+                extent_bottom -= (self.patch_size - height_remainder)
+
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                with rasterio.open(tiff_source, 'r+') as src:
+                    array = src.read()
+                    QgsMessageLog.logMessage(f'Array shape: {array.shape}', 'GeoLABEL')
+                    height, width = array.shape[-2:]
+                    profile = src.profile.copy()
+                    transform = src.transform
+                    src_left, src_bottom, src_right, src_top = src.bounds
+                    output_width = round((extent_right - extent_left) / tiff_data['resolution'])
+                    output_height = round((extent_top - extent_bottom) / tiff_data['resolution'])
+                    output_transform = rasterio.transform.from_origin(extent_left, extent_top, tiff_data['resolution'], tiff_data['resolution'])
+                    original_window_in_output = from_bounds(src_left, src_bottom, src_right, src_top, output_transform).round_offsets().round_lengths()
+                    start_column = int(original_window_in_output.col_off)
+                    start_row = int(original_window_in_output.row_off)
+                    output_array = np.full((src.count, output_height, output_width), src.nodata)
+                    QgsMessageLog.logMessage(f'Output array shape: {output_array.shape}', 'GeoLABEL')
+                    output_array[:, start_row:start_row + height, start_column:start_column + width] = array
+                    profile.update(width=output_width, height=output_height, transform=output_transform)
+                    tmp_path = tiff_source + '.tmp.tif'
+
+                    with rasterio.open(tmp_path, 'w', **profile) as dst:
+                        dst.write(output_array)
+
+                    os.replace(tmp_path, tiff_source)
+                    tiff_data['layer'].dataProvider().reloadData()
+                    tiff_data['layer'].triggerRepaint()
 
             if self.domain_knowledge_yes.isChecked():
                 domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
@@ -1449,9 +1493,7 @@ class GeoLABEL:
                             continue
 
                         patch_window = from_bounds(patch_left, patch_bottom, patch_right, patch_top, src.transform)
-                        clipped = patch_window.intersection(raster_window)
-                        array = src.read(selected_band, window=clipped, masked=True)
-                        assert array.shape == (clipped.height, clipped.width)
+                        array = src.read(selected_band, window=patch_window.intersection(raster_window), masked=True)
 
                         if array.count() == 0: # if the raster contains only NaNs in the patch
                             rank_indices.append(-1)
@@ -1678,55 +1720,56 @@ class GeoLABEL:
 
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
-        # self._calculate_statistics() # calculates the statistics of the tiffs for each site
 
         if self.mode == 'Local':
             self._start_docker_container()
 
+        self._calculate_statistics() # calculates the statistics of the tiffs for each site
         self.progress_label.setVisible(True)
         self.labeling_instructions_label.setVisible(True)
         self.patch_table.setVisible(True)
         self._get_batch() # loads the first batch of patches to label
 
     def _calculate_statistics(self):
-        modality_pixels = {modality: [] for modality in self.modalities}
+        if not self.statistics:
+            modality_pixels = {modality: [] for modality in self.modalities}
 
-        for site in self.metadata:
-            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                modality = tiff_data['modality']
-                selected_bands = tiff_data['selected_bands']
+            for site in self.metadata:
+                for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                    modality = tiff_data['modality']
+                    selected_bands = tiff_data['selected_bands']
 
-                with rasterio.open(tiff_source) as src:
-                    data = src.read(selected_bands, masked=True)
+                    with rasterio.open(tiff_source) as src:
+                        data = src.read(selected_bands, masked=True)
 
-                    if not modality_pixels[modality]:
-                        modality_pixels[modality] = [[] for _ in selected_bands]
+                        if not modality_pixels[modality]:
+                            modality_pixels[modality] = [[] for _ in selected_bands]
 
-                    for band_idx, band_data in enumerate(data):
-                        valid_pixels = band_data.compressed()
-                        modality_pixels[modality][band_idx].append(valid_pixels)
+                        for band_idx, band_data in enumerate(data):
+                            valid_pixels = band_data.compressed()
+                            modality_pixels[modality][band_idx].append(valid_pixels)
 
-        self.statistics = {}
+            self.statistics = {}
 
-        for modality, band_pixel_lists in modality_pixels.items():
-            num_bands = len(band_pixel_lists)
-            means = np.zeros(num_bands)
-            stds = np.zeros(num_bands)
+            for modality, band_pixel_lists in modality_pixels.items():
+                num_bands = len(band_pixel_lists)
+                means = np.zeros(num_bands)
+                stds = np.zeros(num_bands)
 
-            for band_idx, pixel_lists in enumerate(band_pixel_lists):
-                valid_pixels = np.concatenate(pixel_lists)
+                for band_idx, pixel_lists in enumerate(band_pixel_lists):
+                    valid_pixels = np.concatenate(pixel_lists)
 
-                if len(valid_pixels) > 0:
-                    means[band_idx] = valid_pixels.mean()
-                    stds[band_idx] = valid_pixels.std()
-                else:
-                    means[band_idx] = np.nan
-                    stds[band_idx] = np.nan
+                    if len(valid_pixels) > 0:
+                        means[band_idx] = valid_pixels.mean()
+                        stds[band_idx] = valid_pixels.std()
+                    else:
+                        means[band_idx] = np.nan
+                        stds[band_idx] = np.nan
 
-            self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist()}
+                self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist()}
 
-        QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL')
-        QgsExpressionContextUtils.setProjectVariable(self.project, 'statistics', json.dumps(self.statistics))
+            QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL')
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'statistics', json.dumps(self.statistics))
 
     def _check_docker_running(self):
         result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True)
@@ -1738,6 +1781,12 @@ class GeoLABEL:
 
     def _start_docker_container(self):
         self._stop_geolabel_container()
+        self._save_metadata()
+
+        metadata = json.loads(QgsExpressionContextUtils.projectScope(self.project).variable('metadata'))
+
+        with open(os.path.join(self.project_folder, 'metadata.json'), 'w') as f:
+            json.dump(metadata, f, indent=4)
 
         # docker_build_command = [self.docker_path, 'build', '-f', 'LocalDockerfile', '-t', 'geolabel_local', '.']
         # result = subprocess.run(docker_build_command, capture_output=True, text=True, check=False)
@@ -1781,7 +1830,12 @@ class GeoLABEL:
     def _get_batch(self):
         if not self.current_batch_patch_ids:
             unlabeled_patch_ids = [pid for pid in self.patch_ids if pid not in self.patches_labeled]
-            post_dict = {'mode': self.mode, 'active_learning_strategy': self.active_learning_strategy, 'unlabeled_patch_ids': unlabeled_patch_ids}
+            post_dict = {'mode': self.mode,
+                         'active_learning_strategy': self.active_learning_strategy,
+                         'unlabeled_patch_ids': unlabeled_patch_ids,
+                         'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
+                         'patch_paths': {site: os.path.join(self.project_folder, f'{site}_patches.geojson') for site in self.metadata},
+                         'statistics': self.statistics}
 
             if self.active_learning_strategy == 'Heuristic':
                 unlabeled_patch_ranks = [self.site_patch_layers[self._get_site_for_patch(patch_id)].getFeature(self.patch_id_to_fid[patch_id])['rank'] for patch_id in unlabeled_patch_ids]
