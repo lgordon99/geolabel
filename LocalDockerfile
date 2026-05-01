@@ -1,8 +1,9 @@
 FROM python:3.11-slim
 WORKDIR /backend
-RUN apt-get update && apt-get install -y expect openssh-client rsync && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir fastapi requests uvicorn
-COPY app_local.py app_remote.py RemoteDockerfile run_remote_container.sh ssh.exp /backend/
+RUN apt-get update && apt-get install -y --no-install-recommends expect libexpat1 openssh-client rsync && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir fastapi rasterio requests uvicorn
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu128
+COPY app_local.py app_remote.py dataset.py RemoteDockerfile run_remote_container.sh ssh.exp /backend/
 RUN chmod +x ssh.exp
 EXPOSE 8000
 CMD ["uvicorn", "app_local:app", "--host", "0.0.0.0", "--port", "8000"]
