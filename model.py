@@ -1,0 +1,91 @@
+# IMPORTS #
+from lightning.pytorch import LightningModule
+import numpy as np
+import timm
+import torch
+import torch.nn as nn
+import types
+
+class ConvNeXtV2AEncoder(nn.Module):
+    def __init__(self, num_bands):
+        super().__init__()
+
+        self.model = timm.create_model('convnextv2_atto.fcmae', in_chans=num_bands, num_classes=0, global_pool='', pretrained=True)
+
+        for module in self.model.modules():
+            if (dwconv := getattr(module, 'conv_dw', None)) is not None:
+                dwconv.forward = types.MethodType((lambda self, x, *args, **kwargs: type(self).forward(self, x.contiguous(), *args, **kwargs)), dwconv)
+
+    def forward(self, images):
+        embeddings = self.model(images) # extracts the final block's embeddings
+
+        return embeddings
+
+class LinearDecoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+        embedding_dim = 320 # the embedding dimension of the ConvNeXtV2A encoder
+
+        self.decoder = nn.Sequential(nn.AdaptiveAvgPool2d(output_size=1), # global average pooling over the spatial dimensions
+                                     nn.Flatten(), # collapses the spatial dimensions
+                                     nn.LayerNorm(normalized_shape=embedding_dim, eps=1e-6), # normalizes across the embedding dimension
+                                     nn.Linear(in_features=embedding_dim, out_features=1)) # collapses the embedding dimension to the number of classes
+
+    def forward(self, embeddings):
+        return self.decoder(embeddings)
+
+class ModalityEncoders(nn.Module):
+    def __init__(self, modality_num_bands):
+        super().__init__()
+
+        self.encoders = nn.ModuleDict({modality: ConvNeXtV2AEncoder(num_bands) for modality, num_bands in modality_num_bands.items()})
+
+    def forward(self, patch_dict):
+        embeddings = {modality: self.encoders[modality](patches) for modality, patches in patch_dict.items()}
+
+        return embeddings
+
+class Decoders(nn.Module):
+    def __init__(self, modality_num_bands):
+        super().__init__()
+
+        self.decoders = nn.ModuleDict({modality: LinearDecoder() for modality in modality_num_bands})
+
+    def forward(self, embeddings):
+        return {modality: self.decoders[modality](modality_embeddings) for modality, modality_embeddings in embeddings.items()}
+
+class GeoLABELModel(nn.Module):
+    def __init__(self, modality_num_bands):
+        super().__init__()
+
+        self.encoders = ModalityEncoders(modality_num_bands)
+        self.decoders = Decoders(modality_num_bands)
+        self.modality_weights = 1/len(modality_num_bands) * np.ones(len(modality_num_bands))
+
+    def forward(self, patch_dict):
+        predictions = self.decoders(self.encoders(patch_dict))
+
+        return torch.stack(list(predictions.values()), dim=1).squeeze(-1) @ self.modality_weights
+
+class Model(LightningModule):
+    def __init__(self, modality_num_bands):
+        super().__init__()
+
+        self.save_hyperparameters()
+
+        self.model = GeoLABELModel(modality_num_bands)
+        self.criterion = nn.BCEWithLogitsLoss()
+
+    def configure_optimizers(self):
+        return torch.optim.AdamW(self.model.parameters())
+
+    def forward(self, patch_dict):
+        return self.model(patch_dict)
+
+    def training_step(self, batch):
+        patch_ids, patches, labels = batch
+        logits = self(patches)
+        loss = self.criterion(logits, labels)
+
+        return loss
