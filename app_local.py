@@ -1,12 +1,21 @@
+# IMPORTS #
+from datamodule import GeoLABELDataModule
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
+from lightning.pytorch import Trainer
+from model import Model
 import json
 import random
 import requests
 import subprocess
 import time
+import torch
+import traceback
 
 app = FastAPI()
+datamodule = None
+model = None
+trainer = Trainer(max_epochs=10, log_every_n_steps=1)
 
 # ENDPOINTS #
 
@@ -26,6 +35,7 @@ async def ssh_login(request: Request):
         project_name = data['project_name']
         patch_paths = data['patch_paths']
         tiff_paths = data['tiff_paths']
+        # PASS METADATA PATH OR PROJECT FOLDER PATH TO READ METADATA AND RSYNC METADATA JSON TO HPC
 
         socket_path = f'/tmp/ssh_mux_{remote_host}_22_{username}'
         remote_dir = f'geolabel_{project_name}'
@@ -86,6 +96,27 @@ async def ssh_login(request: Request):
 
     return StreamingResponse(run_login(), media_type='application/x-ndjson') # returns the response as a stream of JSON objects
 
+# @app.post('/calculate_statistics')
+# async def calculate_statistics(request: Request):
+#     data = await request.json()
+#     modalities = data['modalities']
+#     tiff_paths = data['tiff_paths']
+#     metadata_path = data['metadata_path']
+
+#     modality_pixels = {modality: [] for modality in modalities}
+#     for 
+
+@app.post('/setup')
+async def setup(request: Request):
+    global datamodule, model
+    data = await request.json()
+    datamodule = GeoLABELDataModule(data['metadata_path'], data['patch_paths'], data['statistics'])
+    metadata = json.load(open(data['metadata_path']))
+    modality_num_bands = {tiff_data['modality']: len(tiff_data['selected_bands']) for tiff_data in metadata[list(metadata.keys())[0]]['tiffs'].values()}
+    model = Model(modality_num_bands)
+
+    return {'status': 'Setup complete'}
+
 @app.post('/get_batch')
 async def get_batch(request: Request):
     data = await request.json()
@@ -103,8 +134,31 @@ async def get_batch(request: Request):
             pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
             pairs.sort(key=lambda x: x[1]) # sorting by ranks
             batch_patch_ids = [patch_id for patch_id, _ in pairs[:batch_size]]
+        elif active_learning_strategy == 'Certainty':
+            predictions = {}
+            model.eval()
+
+            with torch.no_grad():
+                for patch_ids, patch_dict, _ in datamodule.unlabeled_dataloader():
+                    logits = model(patch_dict)
+
+                    for patch_id, logit in zip(patch_ids, logits):
+                        predictions[patch_id.item()] = logit.item()
+
+            ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=True)
+            batch_patch_ids = [patch_id for patch_id, _ in ranked[:batch_size]]
     elif mode == 'Remote':
         response = requests.post('http://localhost:9000/get_batch', json=data)
         batch_patch_ids = response.json()['batch_patch_ids']
 
     return {'batch_patch_ids': batch_patch_ids} # returns the batch patch IDs in a JSON response
+
+@app.post('/update_labels')
+# async def update_labels(request: Request):
+def update_labels(data: dict):
+    # data = await request.json()
+    datamodule.update_labels({int(patch_id): label for patch_id, label in data['labels'].items()})
+    model.train()
+    trainer.fit(model, datamodule.labeled_dataloader())
+
+    return {'status': 'Model trained with new labels'}
