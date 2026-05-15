@@ -13,6 +13,7 @@ import torch
 import traceback
 
 app = FastAPI()
+modality_num_bands = None
 datamodule = None
 model = None
 trainer = Trainer(max_epochs=10, log_every_n_steps=1)
@@ -108,12 +109,11 @@ async def ssh_login(request: Request):
 
 @app.post('/setup')
 async def setup(request: Request):
-    global datamodule, model
+    global datamodule, modality_num_bands
     data = await request.json()
     datamodule = GeoLABELDataModule(data['metadata_path'], data['patch_paths'], data['statistics'])
     metadata = json.load(open(data['metadata_path']))
     modality_num_bands = {tiff_data['modality']: len(tiff_data['selected_bands']) for tiff_data in metadata[list(metadata.keys())[0]]['tiffs'].values()}
-    model = Model(modality_num_bands)
 
     return {'status': 'Setup complete'}
 
@@ -122,43 +122,54 @@ async def get_batch(request: Request):
     data = await request.json()
     mode = data['mode']
 
-    if mode == 'Local':
-        active_learning_strategy = data['active_learning_strategy']
-        unlabeled_patch_ids = data['unlabeled_patch_ids']
-        batch_size = min(8, len(unlabeled_patch_ids))
+    async def run_get_batch():
+        if mode == 'Local':
+            active_learning_strategy = data['active_learning_strategy']
+            unlabeled_patch_ids = data['unlabeled_patch_ids']
+            batch_size = min(8, len(unlabeled_patch_ids))
 
-        if active_learning_strategy == 'Random':
-            batch_patch_ids = random.sample(unlabeled_patch_ids, batch_size) # random sampling
-        elif active_learning_strategy == 'Heuristic':
-            unlabeled_patch_ranks = data['unlabeled_patch_ranks']
-            pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
-            pairs.sort(key=lambda x: x[1]) # sorting by ranks
-            batch_patch_ids = [patch_id for patch_id, _ in pairs[:batch_size]]
-        elif active_learning_strategy == 'Certainty':
-            predictions = {}
-            model.eval()
+            if active_learning_strategy == 'Random':
+                batch_patch_ids = random.sample(unlabeled_patch_ids, batch_size) # random sampling
+            elif active_learning_strategy == 'Heuristic':
+                unlabeled_patch_ranks = data['unlabeled_patch_ranks']
+                pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
+                pairs.sort(key=lambda x: x[1]) # sorting by ranks
+                batch_patch_ids = [patch_id for patch_id, _ in pairs[:batch_size]]
+            elif active_learning_strategy in ['Uncertainty', 'Certainty']:
+                predictions = {}
+                num_processed_patches = 0
+                num_unlabeled_patches = len(datamodule.unlabeled_ids)
+                model.eval()
 
-            with torch.no_grad():
-                for patch_ids, patch_dict, _ in datamodule.unlabeled_dataloader():
-                    logits = model(patch_dict)
+                with torch.no_grad():
+                    for patch_ids, patch_dict, _ in datamodule.unlabeled_dataloader():
+                        logits = model(patch_dict)
 
-                    for patch_id, logit in zip(patch_ids, logits):
-                        predictions[patch_id.item()] = logit.item()
+                        for patch_id, logit in zip(patch_ids, logits):
+                            predictions[patch_id.item()] = logit.item()
+                            num_processed_patches += 1
+                            yield json.dumps({'progress': round(100 * num_processed_patches / num_unlabeled_patches)}) + '\n'
 
-            ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=True)
-            batch_patch_ids = [patch_id for patch_id, _ in ranked[:batch_size]]
-    elif mode == 'Remote':
-        response = requests.post('http://localhost:9000/get_batch', json=data)
-        batch_patch_ids = response.json()['batch_patch_ids']
+                if active_learning_strategy == 'Uncertainty':
+                    ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=False)
+                elif active_learning_strategy == 'Certainty':
+                    ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=True)
 
-    return {'batch_patch_ids': batch_patch_ids} # returns the batch patch IDs in a JSON response
+                batch_patch_ids = [patch_id for patch_id, _ in ranked[:batch_size]]
+        elif mode == 'Remote':
+            response = requests.post('http://localhost:9000/get_batch', json=data)
+            batch_patch_ids = response.json()['batch_patch_ids']
+
+        yield json.dumps({'batch_patch_ids': batch_patch_ids}) + '\n'
+
+    return StreamingResponse(run_get_batch(), media_type='application/x-ndjson')
 
 @app.post('/update_labels')
-# async def update_labels(request: Request):
-def update_labels(data: dict):
-    # data = await request.json()
+async def update_labels(request: Request):
+    global model
+    data = await request.json()
     datamodule.update_labels({int(patch_id): label for patch_id, label in data['labels'].items()})
-    model.train()
+    model = Model(modality_num_bands)
     trainer.fit(model, datamodule.labeled_dataloader())
 
-    return {'status': 'Model trained with new labels'}
+    return {'status': 'Model trained'}
