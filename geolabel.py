@@ -3,7 +3,7 @@ from qgis.core import QgsProject, QgsRasterLayer, QgsVectorLayer, QgsFeature, Qg
 from qgis.gui import QgsMapToolIdentifyFeature
 from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer, QEvent, QObject
 from qgis.PyQt.QtGui import QIcon, QColor, QFontMetrics
-from qgis.PyQt.QtWidgets import QAction, QLabel, QVBoxLayout, QWidget, QDockWidget, QPushButton, QFileDialog, QComboBox, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractScrollArea, QGroupBox, QSizePolicy, QAbstractItemView, QCheckBox, QScrollArea, QApplication, QLineEdit, QRadioButton
+from qgis.PyQt.QtWidgets import QAction, QLabel, QVBoxLayout, QWidget, QDockWidget, QPushButton, QFileDialog, QComboBox, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractScrollArea, QGroupBox, QSizePolicy, QAbstractItemView, QCheckBox, QScrollArea, QApplication, QLineEdit, QRadioButton, QProgressBar
 from rasterio.windows import from_bounds, get_data_window, Window
 import json
 import math
@@ -401,7 +401,6 @@ class GeoLABEL:
         remote_container_layout.addWidget(self.password_container)
         remote_container_layout.addWidget(self.two_fa_code_container)
         remote_container_layout.addWidget(self.login_button)
-        remote_container_layout.addWidget(self.login_status_label)
         remote_container_layout.addStretch()
 
         mode_layout.addLayout(mode_header_layout)
@@ -415,6 +414,7 @@ class GeoLABEL:
         self.setup_layout.addWidget(self.patch_size_container)
         self.setup_layout.addWidget(self.active_learning_strategy_container)
         self.setup_layout.addWidget(self.mode_container)
+        self.setup_layout.addWidget(self.login_status_label)
 
         self.setup_box.setVisible(False)
 
@@ -430,16 +430,18 @@ class GeoLABEL:
         self.start_labeling_button.clicked.connect(self._start_labeling)
 
         ## LABELING INSTRUCTIONS LABEL ##
-        self.labeling_instructions_label = QLabel('Instructions: Label patches by entering values in the "Label" column below<br><span style="color: green;"><b>1 &harr; detection</b></span>, <span style="color: red;"><b>0 &harr; empty</b></span>, <span style="color: gray;"><b>-1 &harr; unlabeled</b></span>')
+        self.labeling_instructions_label = QLabel('<p style="margin: 0;">Label patches by entering values in the "Label" column below</p><div style="text-align: center;"><span style="color: green;"><b>1 &harr; detection</b></span>, <span style="color: red;"><b>0 &harr; empty</b></span>, <span style="color: gray;"><b>-1 &harr; unlabeled</b></span></div>')
         self.labeling_instructions_label.setVisible(False)
 
         ## PROGRESS LABEL ##
         self.progress_label = QLabel('')
         self.progress_label.setVisible(False)
 
-        ## GET BATCH PROGRESS LABEL ##
-        self.get_batch_progress_label = QLabel('')
-        self.get_batch_progress_label.setVisible(False)
+        ## PROGRESS BAR ##
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(False)
 
         ## PATCH ID & LABELS TABLE ##
         self.patch_table = QTableWidget()
@@ -455,7 +457,7 @@ class GeoLABEL:
         labeling_layout.addWidget(self.start_labeling_button)
         labeling_layout.addWidget(self.labeling_instructions_label)
         labeling_layout.addWidget(self.progress_label)
-        labeling_layout.addWidget(self.get_batch_progress_label)
+        labeling_layout.addWidget(self.progress_bar)
         labeling_layout.addWidget(self.patch_table)
 
         self.labeling_section.setVisible(False)
@@ -534,7 +536,7 @@ class GeoLABEL:
         patch_labels = self.scope.variable('patch_labels')
         active_learning_strategy = self.scope.variable('active_learning_strategy')
         statistics = self.scope.variable('statistics')
-        QgsMessageLog.logMessage(f'Statistics loaded: {statistics}', 'GeoLABEL')
+        modality_performance = self.scope.variable('modality_performance')
         username = self.scope.variable('username')
         remote_host = self.scope.variable('remote_host')
 
@@ -585,6 +587,9 @@ class GeoLABEL:
             self.statistics = json.loads(statistics)
         else:
             self.statistics = {}
+
+        if modality_performance:
+            self.modality_performance = json.loads(modality_performance)
 
         if username:
             self.username = username
@@ -1369,6 +1374,10 @@ class GeoLABEL:
                 path = tiff_source.split('|')[0]
 
                 # CROP TIFF TO ONLY INCLUDE VALID DATA
+                self.login_status_label.setVisible(True)
+                self.login_status_label.setText(f'Cropping {tiff_source}...')
+                QApplication.processEvents()
+
                 with rasterio.open(path, 'r+') as src:
                     window = get_data_window(src.read(masked=True)) # masks no data value
 
@@ -1392,6 +1401,9 @@ class GeoLABEL:
                 tiff_data['layer'].triggerRepaint()
 
             # GET EXTENT OF ALL TIFFS IN THE SITE
+            self.login_status_label.setText(f'Getting extent of {site} TIFFs...')
+            QApplication.processEvents()
+
             extent = None
             group = self.root.findGroup(site)
 
@@ -1409,6 +1421,9 @@ class GeoLABEL:
                     extent.combineExtentWith(tiff_data['layer'].extent())
 
             # PAD TIFFS TO MATCH EXTENT
+            self.login_status_label.setText(f'Padding {site} TIFFs to match extent...')
+            QApplication.processEvents()
+
             extent_left = math.floor(extent.xMinimum())
             extent_right = math.ceil(extent.xMaximum())
             extent_bottom = math.floor(extent.yMinimum())
@@ -1564,6 +1579,7 @@ class GeoLABEL:
         QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL')
         self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
         self.active_learning_strategy_container.setVisible(True)
+        self.login_status_label.setVisible(False)
 
     def _remove_no_data_patches(self, site, features):
         filtered_features = []
@@ -1778,6 +1794,7 @@ class GeoLABEL:
                 self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist()}
 
             QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL')
+            QApplication.processEvents()
             QgsExpressionContextUtils.setProjectVariable(self.project, 'statistics', json.dumps(self.statistics))
 
     def _check_docker_running(self):
@@ -1823,14 +1840,26 @@ class GeoLABEL:
 
                 if response.ok:
                     online = True
+                    QgsMessageLog.logMessage('Local server online', 'GeoLABEL')
+                    QApplication.processEvents()
             except Exception:
                 time.sleep(1)
 
         if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
-            response = requests.post(f'http://localhost:8000/setup', json={'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
-                                                                           'patch_paths': {site: os.path.join(self.project_folder, f'{site}_patches.geojson') for site in self.metadata},
-                                                                           'statistics': self.statistics})
+            post_dict = {'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
+                         'patch_paths': {site: os.path.join(self.project_folder, f'{site}_patches.geojson') for site in self.metadata},
+                         'statistics': self.statistics}
+            QgsMessageLog.logMessage('Created post dict', 'GeoLABEL')
+            QApplication.processEvents()
+
+            if hasattr(self, 'modality_performance'):
+                post_dict['modality_performance'] = self.modality_performance
+
+            QgsMessageLog.logMessage('Calling setup', 'GeoLABEL')
+            QApplication.processEvents()
+            response = requests.post(f'http://localhost:8000/setup', json=post_dict)
             QgsMessageLog.logMessage(response.json()['status'], 'GeoLABEL')
+            QApplication.processEvents()
 
     def _stop_geolabel_container(self):
         self._check_docker_running()
@@ -1863,8 +1892,9 @@ class GeoLABEL:
                     data = json.loads(line.decode('utf-8'))
 
                     if 'progress' in data:
-                        self.get_batch_progress_label.setText(f'Generating next batch: {data['progress']}%')
-                        self.get_batch_progress_label.setVisible(True)
+                        self.progress_bar.setFormat('Generating batch: %p%')
+                        self.progress_bar.setValue(data['progress'])
+                        self.progress_bar.setVisible(True)
                         QApplication.processEvents()
                     elif 'batch_patch_ids' in data:
                         self.current_batch_patch_ids = data['batch_patch_ids']
@@ -1873,7 +1903,7 @@ class GeoLABEL:
                         QgsExpressionContextUtils.setProjectVariable(self.project, 'current_idx_in_batch', self.current_idx_in_batch) # saves the current index in batch to the project settings to preserve state across sessions
 
         QgsMessageLog.logMessage(f'Current batch patch IDs: {self.current_batch_patch_ids}', 'GeoLABEL')
-        self.get_batch_progress_label.setVisible(False)
+        self.progress_bar.setVisible(False)
         self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])  # Focus on the first patch in the batch
 
     def _get_site_for_patch(self, patch_id):
@@ -1929,8 +1959,29 @@ class GeoLABEL:
             self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])
         else:
             if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
-                response = requests.post(f'http://localhost:8000/update_labels', json={'labels': {patch_id: label_value for patch_id, label_value in self.patch_labels.items() if label_value != 0}})
-                QgsMessageLog.logMessage(response.json()['status'], 'GeoLABEL')
+                response = requests.post(f'http://localhost:8000/train',
+                                         json={'patch_labels': {patch_id: label_value for patch_id, label_value in self.patch_labels.items() if label_value != -1},
+                                               'current_batch_patch_ids': self.current_batch_patch_ids},
+                                         stream=True)
+
+                for line in response.iter_lines():
+                    if line:
+                        data = json.loads(line.decode('utf-8'))
+
+                        if 'modality_performance' in data:
+                            self.modality_performance = data['modality_performance']
+                            QgsExpressionContextUtils.setProjectVariable(self.project, 'modality_performance', json.dumps(self.modality_performance)) # saves the modality performance to the project settings to preserve state across sessions
+                            QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL')
+                            self.progress_bar.setFormat('Training model: %p%')
+                            self.progress_bar.setVisible(True)
+                            QApplication.processEvents()
+                        elif 'epoch' in data:
+                            total = data['num_epochs'] * data['num_batches']
+                            progress = data['epoch'] * data['num_batches'] + data['batch']
+                            self.progress_bar.setValue(round(progress / total * 100))
+                            QApplication.processEvents()
+                        elif 'status' in data:
+                            QgsMessageLog.logMessage(data['status'], 'GeoLABEL')
 
             self.current_batch += 1
             QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch', self.current_batch) # saves the current batch number to the project settings to preserve state across sessions
@@ -2127,6 +2178,8 @@ class GeoLABEL:
         self.domain_knowledge_no.setChecked(False)
         self.domain_knowledge_yes.setAutoExclusive(True)
         self.domain_knowledge_no.setAutoExclusive(True)
+        self.domain_knowledge_modality_dropdown.setCurrentIndex(0)
+        self.domain_knowledge_direction_dropdown.setCurrentIndex(0)
 
         self.patch_size_input.setText('')
         self.patchify_button.setVisible(True)
@@ -2139,7 +2192,7 @@ class GeoLABEL:
         self.start_labeling_button.setVisible(True)
         self.labeling_instructions_label.setVisible(False)
         self.progress_label.setVisible(False)
-        self.get_batch_progress_label.setVisible(False)
+        self.progress_bar.setVisible(False)
         self.patch_table.setVisible(False)
 
         self.metadata = {}
