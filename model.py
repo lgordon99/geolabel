@@ -56,25 +56,27 @@ class Decoders(nn.Module):
         return {modality: self.decoders[modality](modality_embeddings) for modality, modality_embeddings in embeddings.items()}
 
 class GeoLABELModel(nn.Module):
-    def __init__(self, modality_num_bands):
+    def __init__(self, modality_num_bands, modality_weights):
         super().__init__()
 
         self.encoders = ModalityEncoders(modality_num_bands)
         self.decoders = Decoders(modality_num_bands)
-        self.modality_weights = 1/len(modality_num_bands) * np.ones(len(modality_num_bands))
+        self.modality_weights = modality_weights
 
     def forward(self, patch_dict):
         predictions = self.decoders(self.encoders(patch_dict))
+        weighted_predictions = {modality: predictions[modality] * self.modality_weights[modality] for modality in predictions}
+        print(sum(weighted_predictions.values()).squeeze(-1).shape)
 
-        return torch.stack(list(predictions.values()), dim=1).squeeze(-1) @ self.modality_weights
+        return sum(weighted_predictions.values()).squeeze(-1)
 
 class Model(LightningModule):
-    def __init__(self, modality_num_bands):
+    def __init__(self, modality_num_bands, modality_weights):
         super().__init__()
 
         self.save_hyperparameters()
 
-        self.model = GeoLABELModel(modality_num_bands)
+        self.model = GeoLABELModel(modality_num_bands, modality_weights)
         self.criterion = nn.BCEWithLogitsLoss()
 
     def configure_optimizers(self):
@@ -84,8 +86,8 @@ class Model(LightningModule):
         return self.model(patch_dict)
 
     def training_step(self, batch):
-        patch_ids, patches, labels = batch
-        logits = self(patches)
-        loss = self.criterion(logits, labels)
+        patch_ids, patch_dict, labels = batch
+        logits = self(patch_dict)
+        loss = self.criterion(logits, labels.float())
 
         return loss
