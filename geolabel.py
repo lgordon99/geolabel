@@ -1545,7 +1545,7 @@ class GeoLABEL:
                     feature.setAttributes([next_patch_id + i, -1])  # [patch_id, label]
 
             next_patch_id += len(features)
-            QgsMessageLog.logMessage(f'Generated {len(features)} patches for site: {site}', 'GeoLABEL')
+            QgsMessageLog.logMessage(f'Generated {len(features)} patches for {site}', 'GeoLABEL')
 
             # Create fields
             fields = QgsFields()
@@ -1774,39 +1774,36 @@ class GeoLABEL:
         if not self.statistics:
             QgsMessageLog.logMessage('Calculating statistics...', 'GeoLABEL')
             QApplication.processEvents()
-            modality_pixels = {modality: [] for modality in self.modalities}
+            modality_statistics = {}
 
             for site in self.metadata:
                 for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
                     modality = tiff_data['modality']
                     selected_bands = tiff_data['selected_bands']
 
+                    if modality not in modality_statistics:
+                        modality_statistics[modality] = {'sum': np.zeros(len(selected_bands), dtype=np.float64),
+                                                         'sum_of_squares': np.zeros(len(selected_bands), dtype=np.float64),
+                                                         'count': np.zeros(len(selected_bands), dtype=np.int64)}
+
                     with rasterio.open(tiff_source) as src:
-                        data = src.read(selected_bands, masked=True)
+                        for _, window in src.block_windows(1):
+                            block_data = src.read(selected_bands, window=window, masked=True)
 
-                        if not modality_pixels[modality]:
-                            modality_pixels[modality] = [[] for _ in selected_bands]
+                            for band_idx, band_data in enumerate(block_data):
+                                valid_pixels = band_data.compressed().astype(np.float64)
 
-                        for band_idx, band_data in enumerate(data):
-                            valid_pixels = band_data.compressed()
-                            modality_pixels[modality][band_idx].append(valid_pixels)
+                                if valid_pixels.size > 0:
+                                    modality_statistics[modality]['sum'][band_idx] += valid_pixels.sum()
+                                    modality_statistics[modality]['sum_of_squares'][band_idx] += (valid_pixels ** 2).sum()
+                                    modality_statistics[modality]['count'][band_idx] += valid_pixels.size
 
             self.statistics = {}
 
-            for modality, band_pixel_lists in modality_pixels.items():
-                num_bands = len(band_pixel_lists)
-                means = np.zeros(num_bands)
-                stds = np.zeros(num_bands)
-
-                for band_idx, pixel_lists in enumerate(band_pixel_lists):
-                    valid_pixels = np.concatenate(pixel_lists)
-
-                    if len(valid_pixels) > 0:
-                        means[band_idx] = valid_pixels.mean()
-                        stds[band_idx] = valid_pixels.std()
-                    else:
-                        means[band_idx] = np.nan
-                        stds[band_idx] = np.nan
+            for modality, statistics in modality_statistics.items():
+                count = statistics['count']
+                means = statistics['sum'] / count
+                stds = np.sqrt(statistics['sum_of_squares'] / count - means ** 2)
 
                 self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist()}
 
