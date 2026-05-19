@@ -15,6 +15,7 @@ import rasterio.features
 import rasterio.mask
 import requests
 import shutil
+import sip
 import subprocess
 import time
 
@@ -112,7 +113,8 @@ class GeoLABEL:
         self.panel.setObjectName('GeoLABELPanel')
         self.panel.setWindowIcon(QIcon(self.icon_path)) # sets the panel's icon to the plugin's icon
         self.panel.visibilityChanged.connect(self._sync_action_state) # connects the panel's visibility to the icon's checked state so that they stay in sync
-        self.panel.installEventFilter(_ResizeFilter(self._update_patches_table_max_height))
+        self.resize_filter = _ResizeFilter(self._update_patches_table_max_height)
+        self.panel.installEventFilter(self.resize_filter)
 
         scroll = QScrollArea() # creates a scroll area to hold the panel's content
         scroll.setWidgetResizable(True) # allows the scroll area to resize with the panel
@@ -485,14 +487,8 @@ class GeoLABEL:
         self.project.cleared.connect(self._on_project_cleared) # connects the project's cleared signal to the method that updates the project label
         self._update_patches_table_max_height()
 
-    def eventFilter(self, obj, event):
-        if obj is self.panel and event.type() == QEvent.Resize:
-            self._update_patches_table_max_height()
-
-        return False
-
     def _update_patches_table_max_height(self):
-        if not hasattr(self, 'patch_table') or self.patch_table is None:
+        if not hasattr(self, 'panel') or self.panel is None or not hasattr(self, 'patch_table') or self.patch_table is None:
             return
 
         self.patch_table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -1121,7 +1117,7 @@ class GeoLABEL:
             for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
                 if tiff_data['nan_value'] is None:
                     with rasterio.open(tiff_source) as src:
-                        rec_val = src.read(1, window=rasterio.windows.Window(0, 0, 1, 1))[0, 0]
+                        rec_val = src.read(1, window=Window(0, 0, 1, 1))[0, 0]
 
                     for row in range(self.metadata[site]['table'].rowCount()):
                         if self.metadata[site]['table'].item(row, 0).text() in tiff_source:
@@ -1375,30 +1371,46 @@ class GeoLABEL:
 
                 # CROP TIFF TO ONLY INCLUDE VALID DATA
                 self.login_status_label.setVisible(True)
-                self.login_status_label.setText(f'Cropping {tiff_source}...')
+                self.login_status_label.setText(f'Cropping {tiff_source.split("/")[-1]}...')
                 QApplication.processEvents()
 
-                with rasterio.open(path, 'r+') as src:
-                    window = get_data_window(src.read(masked=True)) # masks no data value
+                with rasterio.open(path, 'r') as src:
+                    min_row, min_col = src.height, src.width
+                    max_row, max_col = 0, 0
+
+                    for _, block_window in src.block_windows(1):
+                        masks = src.read_masks(window=block_window)
+                        valid_mask = np.any(masks>0, axis=0)
+
+                        if np.any(valid_mask):
+                            rows, cols = np.where(valid_mask)
+                            min_row = min(min_row, block_window.row_off + rows.min())
+                            min_col = min(min_col, block_window.col_off + cols.min())
+                            max_row = max(max_row, block_window.row_off + rows.max() + 1)
+                            max_col = max(max_col, block_window.col_off + cols.max() + 1)
+
+                    window = Window(min_col, min_row, max_col - min_col, max_row - min_row)
 
                     if window.width == src.width and window.height == src.height: # if the extent of the valid data is the same as the extent of the entire raster, there is nothing to crop
                         continue  # nothing to crop
 
-                    data = src.read(window=window)
                     transform = src.window_transform(window)
                     profile = src.profile.copy()
-                    profile.update(height=window.height, width=window.width, transform=transform)
+                    profile.update(height=window.height, width=window.width, transform=transform, tiled=True, blockxsize=512, blockysize=512)
 
-                # write cropped copy, then replace original
-                tmp_path = path + '.tmp.tif'
+                    # write cropped copy, then replace original
+                    tmp_path = path + '.tmp.tif'
 
-                with rasterio.open(tmp_path, 'w', **profile) as dst:
-                    dst.write(data)
+                    with rasterio.open(tmp_path, 'w', **profile) as dst:
+                        for _, dst_window in dst.block_windows(1):
+                            src_window = Window(col_off=dst_window.col_off+window.col_off, row_off=dst_window.row_off+window.row_off, width=dst_window.width, height=dst_window.height)
+                            data = src.read(window=src_window)
+                            dst.write(data, window=dst_window)
 
                 os.replace(tmp_path, path)
-
-                tiff_data['layer'].dataProvider().reloadData()
-                tiff_data['layer'].triggerRepaint()
+                layer = tiff_data['layer']
+                layer.setDataSource(layer.source(), layer.name(), 'gdal')
+                layer.triggerRepaint()
 
             # GET EXTENT OF ALL TIFFS IN THE SITE
             self.login_status_label.setText(f'Getting extent of {site} TIFFs...')
@@ -1438,12 +1450,9 @@ class GeoLABEL:
                 extent_bottom -= (self.patch_size - height_remainder)
 
             for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                with rasterio.open(tiff_source, 'r+') as src:
-                    array = src.read()
-                    QgsMessageLog.logMessage(f'Array shape: {array.shape}', 'GeoLABEL')
-                    height, width = array.shape[-2:]
+                with rasterio.open(tiff_source, 'r') as src:
+                    height, width = src.height, src.width
                     profile = src.profile.copy()
-                    transform = src.transform
                     src_left, src_bottom, src_right, src_top = src.bounds
                     output_width = round((extent_right - extent_left) / tiff_data['resolution'])
                     output_height = round((extent_top - extent_bottom) / tiff_data['resolution'])
@@ -1451,18 +1460,24 @@ class GeoLABEL:
                     original_window_in_output = from_bounds(src_left, src_bottom, src_right, src_top, output_transform).round_offsets().round_lengths()
                     start_column = int(original_window_in_output.col_off)
                     start_row = int(original_window_in_output.row_off)
-                    output_array = np.full((src.count, output_height, output_width), src.nodata)
-                    QgsMessageLog.logMessage(f'Output array shape: {output_array.shape}', 'GeoLABEL')
-                    output_array[:, start_row:start_row + height, start_column:start_column + width] = array
-                    profile.update(width=output_width, height=output_height, transform=output_transform)
+                    QgsMessageLog.logMessage(f'{tiff_source.split("/")[-1]} output shape: ({src.count},{output_height},{output_width})', 'GeoLABEL')
+                    profile.update(width=output_width, height=output_height, transform=output_transform, tiled=True, blockxsize=512, blockysize=512)
                     tmp_path = tiff_source + '.tmp.tif'
 
                     with rasterio.open(tmp_path, 'w', **profile) as dst:
-                        dst.write(output_array)
+                        for _, window in dst.block_windows(1):
+                            src_window = Window(col_off=window.col_off-start_column, row_off=window.row_off-start_row, width=window.width, height=window.height)
+                            block_data = src.read(window=src_window, boundless=True, fill_value=src.nodata)
+                            dst.write(block_data, window=window)
 
-                    os.replace(tmp_path, tiff_source)
-                    tiff_data['layer'].dataProvider().reloadData()
-                    tiff_data['layer'].triggerRepaint()
+                os.replace(tmp_path, tiff_source)
+                layer = tiff_data['layer']
+                layer.setDataSource(layer.source(), layer.name(), 'gdal')
+                layer.triggerRepaint()
+
+            # CREATE FEATURES FOR EACH PATCH
+            self.login_status_label.setText(f'Creating {site} patches...')
+            QApplication.processEvents()
 
             if self.domain_knowledge_yes.isChecked():
                 domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
@@ -1480,7 +1495,6 @@ class GeoLABEL:
                 start_x = extent.xMinimum()
                 start_y = extent.yMaximum()
 
-            # CREATE FEATURES FOR EACH PATCH
             features = []
 
             for current_row in range(int(math.ceil((start_y - float(extent.yMinimum())) / self.patch_size))):
@@ -1590,7 +1604,7 @@ class GeoLABEL:
             keep_patch = False
 
             for src in open_tiffs:                
-                window = rasterio.windows.from_bounds(bbox.xMinimum(), bbox.yMinimum(), bbox.xMaximum(), bbox.yMaximum(), src.transform)
+                window = from_bounds(bbox.xMinimum(), bbox.yMinimum(), bbox.xMaximum(), bbox.yMaximum(), src.transform)
                 masks = src.read_masks(window=window, boundless=True)
                 valid_mask = np.any(masks > 0, axis=0)
                 valid_ratio = np.count_nonzero(valid_mask) / valid_mask.size
@@ -1713,7 +1727,8 @@ class GeoLABEL:
                                        'two_fa_code': self.two_fa_code_input.text(),
                                        'project_name': self.project.baseName(),
                                        'patch_paths': patch_paths,
-                                       'tiff_paths': tiff_paths},
+                                       'tiff_paths': tiff_paths,
+                                       'metadata_path': os.path.join(self.project_folder, 'metadata.json')},
                                  stream=True)
 
         for line in response.iter_lines():
@@ -1757,6 +1772,8 @@ class GeoLABEL:
 
     def _calculate_statistics(self):
         if not self.statistics:
+            QgsMessageLog.logMessage('Calculating statistics...', 'GeoLABEL')
+            QApplication.processEvents()
             modality_pixels = {modality: [] for modality in self.modalities}
 
             for site in self.metadata:
@@ -1849,14 +1866,10 @@ class GeoLABEL:
             post_dict = {'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
                          'patch_paths': {site: os.path.join(self.project_folder, f'{site}_patches.geojson') for site in self.metadata},
                          'statistics': self.statistics}
-            QgsMessageLog.logMessage('Created post dict', 'GeoLABEL')
-            QApplication.processEvents()
 
             if hasattr(self, 'modality_performance'):
                 post_dict['modality_performance'] = self.modality_performance
 
-            QgsMessageLog.logMessage('Calling setup', 'GeoLABEL')
-            QApplication.processEvents()
             response = requests.post(f'http://localhost:8000/setup', json=post_dict)
             QgsMessageLog.logMessage(response.json()['status'], 'GeoLABEL')
             QApplication.processEvents()
@@ -2121,10 +2134,13 @@ class GeoLABEL:
 
     def _on_plugin_reloaded(self):
         self.is_open_project = False
-        self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
-        self.folder_container.setVisible(False) # shows the folder button when a project is loaded
-        self.sites_label.setVisible(False)
-        self.labeling_section.setVisible(False)
+
+        if not sip.isdeleted(self.project_label):
+            self.project_label.setText('Open an existing QGIS project or save a new one to get started.')
+            self.folder_container.setVisible(False) # shows the folder button when a project is loaded
+            self.sites_label.setVisible(False)
+            self.labeling_section.setVisible(False)
+
         self.modalities = []
 
         if self.signals_connected:
