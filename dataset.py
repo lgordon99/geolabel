@@ -6,55 +6,60 @@ import numpy as np
 import rasterio
 
 class GeoLABELDataset(Dataset):
-    def __init__(self, metadata_path, patch_paths, statistics, labels={}):
+    def __init__(self, metadata_path, patch_paths, statistics, patch_labels={}):
         self.metadata = json.load(open(metadata_path))
         self.patch_paths = patch_paths
         self.statistics = statistics
-        self.patches = {}
-        self.labels = labels # dictionary of patch IDs to labels
+        self.site_tiff_metadata = {site: {} for site in self.metadata}
+        self.patch_metadata = {}
+        self.patch_labels = patch_labels # dictionary of patch IDs to labels
 
         for site in self.metadata:
             patches = json.load(open(patch_paths[site]))
 
             for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                modality = tiff_data['modality']
-
-                if modality not in self.patches:
-                    self.patches[modality] = []
-
                 with rasterio.open(tiff_source) as src:
-                    raster_window = Window(0, 0, src.width, src.height)
-                    raster_bounds = src.bounds
+                    self.site_tiff_metadata[site][tiff_data['modality']] = {'source': tiff_source,
+                                                                            'transform': src.transform,
+                                                                            'window': Window(0, 0, src.width, src.height),
+                                                                            'bands': tiff_data['selected_bands']}
 
-                    for feature in patches['features']:
-                        patch = feature['geometry']['coordinates'][0]
-                        x_coords = [point[0] for point in patch]
-                        y_coords = [point[1] for point in patch]
-                        patch_right = max(x_coords)
-                        patch_left = min(x_coords)
-                        patch_top = max(y_coords)
-                        patch_bottom = min(y_coords)
-                        patch_window = from_bounds(patch_left, patch_bottom, patch_right, patch_top, src.transform)
-                        array = src.read(tiff_data['selected_bands'], window=patch_window.intersection(raster_window), masked=True)
-                        self.patches[modality].append(array)
-                        assert array.shape[-1] == array.shape[-2]
+            for feature in patches['features']:
+                patch_dict = {}
+                patch = feature['geometry']['coordinates'][0]
+                x_coords = [point[0] for point in patch]
+                y_coords = [point[1] for point in patch]
+                patch_right = max(x_coords)
+                patch_left = min(x_coords)
+                patch_top = max(y_coords)
+                patch_bottom = min(y_coords)
 
-        self.patches = {modality: np.ma.stack(patches, axis=0) for modality, patches in self.patches.items()}
+                for modality, tiff_metadata in self.site_tiff_metadata[site].items():
+                    patch_window = from_bounds(patch_left, patch_bottom, patch_right, patch_top, tiff_metadata['transform'])
+                    window = patch_window.intersection(tiff_metadata['window'])
+                    patch_dict[modality] = {'site': site, 'window': window}
 
-        for modality, patches in self.patches.items():
-            print(modality, patches.shape)
+                self.patch_metadata[feature['properties']['patch_id']] = patch_dict
+
+        print(f'Total patches: {len(self.patch_metadata)}')
 
     def __len__(self):
-        return len(self.patches[list(self.patches.keys())[0]])
+        return len(self.patch_metadata)
 
     def __getitem__(self, patch_id):
-        patch_dict = {modality: patches[patch_id] for modality, patches in self.patches.items()}
+        patch_metadata = self.patch_metadata[patch_id]
         normalized_patch_dict = {}
 
-        for modality, patch in patch_dict.items():
+        for modality, metadata in patch_metadata.items():
+            site = metadata['site']
+
+            with rasterio.open(self.site_tiff_metadata[site][modality]['source']) as src:
+                patch = src.read(self.site_tiff_metadata[site][modality]['bands'], window=metadata['window'], masked=True)
+                assert patch.shape[-1] == patch.shape[-2]
+
             means = np.array(self.statistics[modality]['means']).reshape(-1, 1, 1)
             stds = np.array(self.statistics[modality]['stds']).reshape(-1, 1, 1)
             normalized = (patch - means) / stds
             normalized_patch_dict[modality] = normalized.filled(0).astype(np.float32)
 
-        return patch_id, normalized_patch_dict, self.labels.get(patch_id, -1)
+        return patch_id, normalized_patch_dict, self.patch_labels.get(patch_id, -1)
