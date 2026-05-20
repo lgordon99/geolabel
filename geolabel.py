@@ -1489,18 +1489,18 @@ class GeoLABEL:
                     modality_tiff_x_origin = src.transform.c
                     modality_tiff_y_origin = src.transform.f
 
-                start_x = modality_tiff_x_origin + math.floor((extent.xMinimum() - modality_tiff_x_origin) / resolution) * resolution
-                start_y = modality_tiff_y_origin + math.floor((extent.yMaximum() - modality_tiff_y_origin) / resolution) * resolution
+                start_x = modality_tiff_x_origin + math.floor((extent_left - modality_tiff_x_origin) / resolution) * resolution
+                start_y = modality_tiff_y_origin + math.floor((extent_top - modality_tiff_y_origin) / resolution) * resolution
             else:
-                start_x = extent.xMinimum()
-                start_y = extent.yMaximum()
+                start_x = extent_left
+                start_y = extent_top
 
             features = []
 
-            for current_row in range(int(math.ceil((start_y - float(extent.yMinimum())) / self.patch_size))):
+            for current_row in range(int(math.ceil((start_y - extent_bottom) / self.patch_size))):
                 y = start_y - current_row * self.patch_size
 
-                for current_column in range(int(math.ceil((float(extent.xMaximum()) - start_x) / self.patch_size))):
+                for current_column in range(int(math.ceil((extent_right - start_x) / self.patch_size))):
                     x = start_x + current_column * self.patch_size
                     feature = QgsFeature()
                     feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)))
@@ -1716,6 +1716,7 @@ class GeoLABEL:
             self.login_button.setVisible(False)
 
     def _on_login_clicked(self):
+        self._calculate_statistics()
         self._start_docker_container()
 
         patch_paths = {site: os.path.join(self.project_folder, f'{site}_patches.geojson') for site in self.metadata}
@@ -1728,7 +1729,8 @@ class GeoLABEL:
                                        'project_name': self.project.baseName(),
                                        'patch_paths': patch_paths,
                                        'tiff_paths': tiff_paths,
-                                       'metadata_path': os.path.join(self.project_folder, 'metadata.json')},
+                                       'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
+                                       'statistics_path': os.path.join(self.project_folder, 'statistics.json')},
                                  stream=True)
 
         for line in response.iter_lines():
@@ -1746,6 +1748,7 @@ class GeoLABEL:
                     self.job_id = data['job_id']
                     compute_node = data['compute_node']
                     self.login_status_label.setText(f'Job ID: {self.job_id}, compute node: {compute_node}')
+                    self.login_button.setVisible(False)
                     self.labeling_section.setVisible(True)
 
     def _zoom_to_first_tiff(self):
@@ -1760,10 +1763,11 @@ class GeoLABEL:
 
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
-        self._calculate_statistics() # calculates the statistics of the tiffs for each site
 
         if self.mode == 'Local':
+            self._calculate_statistics() # calculates the statistics of the tiffs for each site
             self._start_docker_container()
+            self._run_setup()
 
         self.progress_label.setVisible(True)
         self.labeling_instructions_label.setVisible(True)
@@ -1810,6 +1814,9 @@ class GeoLABEL:
             QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL')
             QApplication.processEvents()
             QgsExpressionContextUtils.setProjectVariable(self.project, 'statistics', json.dumps(self.statistics))
+
+            with open(os.path.join(self.project_folder, 'statistics.json'), 'w') as f:
+                json.dump(self.statistics, f, indent=4)
 
     def _check_docker_running(self):
         result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True)
@@ -1859,6 +1866,7 @@ class GeoLABEL:
             except Exception:
                 time.sleep(1)
 
+    def _run_setup(self):
         if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
             post_dict = {'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
                          'patch_paths': {site: os.path.join(self.project_folder, f'{site}_patches.geojson') for site in self.metadata},
@@ -1868,8 +1876,6 @@ class GeoLABEL:
                 post_dict['modality_performance'] = self.modality_performance
 
             response = requests.post(f'http://localhost:8000/setup', json=post_dict)
-            QgsMessageLog.logMessage(response.json()['status'], 'GeoLABEL')
-            QApplication.processEvents()
 
     def _stop_geolabel_container(self):
         self._check_docker_running()
@@ -1970,7 +1976,8 @@ class GeoLABEL:
         else:
             if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
                 response = requests.post(f'http://localhost:8000/train',
-                                         json={'patch_labels': {patch_id: label_value for patch_id, label_value in self.patch_labels.items() if label_value != -1},
+                                         json={'mode': self.mode,
+                                               'patch_labels': {patch_id: label_value for patch_id, label_value in self.patch_labels.items() if label_value != -1},
                                                'current_batch_patch_ids': self.current_batch_patch_ids},
                                          stream=True)
 
@@ -2193,6 +2200,7 @@ class GeoLABEL:
         self.domain_knowledge_no.setAutoExclusive(True)
         self.domain_knowledge_modality_dropdown.setCurrentIndex(0)
         self.domain_knowledge_direction_dropdown.setCurrentIndex(0)
+        self.domain_knowledge_heuristic.setVisible(False)
 
         self.patch_size_input.setText('')
         self.patchify_button.setVisible(True)
