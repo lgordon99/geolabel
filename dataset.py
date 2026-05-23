@@ -55,7 +55,7 @@ class GeoLABELDataset(Dataset):
 
             with rasterio.open(self.site_tiff_metadata[site][modality]['source']) as src:
                 patch = src.read(self.site_tiff_metadata[site][modality]['bands'], window=metadata['window'], masked=True)
-                assert patch.shape[-1] == patch.shape[-2]
+                assert patch.shape[-1] == patch.shape[-2], f'Patch {patch_id} {modality} shape: {patch.shape}, window: {metadata["window"]}'
 
             means = np.array(self.statistics[modality]['means']).reshape(-1, 1, 1)
             stds = np.array(self.statistics[modality]['stds']).reshape(-1, 1, 1)

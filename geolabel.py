@@ -227,6 +227,7 @@ class GeoLABEL:
         self.sites_dropdown.setStyleSheet(self.dropdown_style)
         self.sites_dropdown.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.sites_dropdown.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.sites_dropdown.currentTextChanged.connect(self._on_site_selected)
 
         roi_done_button = QPushButton('Crop TIFFs to ROIs')
         roi_done_button.setStyleSheet(self.button_style)
@@ -255,7 +256,7 @@ class GeoLABEL:
         domain_knowledge_header_layout.addStretch()
 
         ### DOMAIN KNOWLEDGE QUESTION ###
-        domain_knowledge_question = QLabel("Are high or low values of any of the modalities associated with the object you're looking for? E.g., high LiDAR values are associated with trees.")
+        domain_knowledge_question = QLabel("Are high or low values of any of the modalities associated with the object you're looking for? E.g., high LiDAR values are associated with tall objects.")
         domain_knowledge_question.setWordWrap(True)
 
         ### DOMAIN KNOWLEDGE HEURISTIC ###
@@ -394,8 +395,8 @@ class GeoLABEL:
         self.login_button.clicked.connect(self._on_login_clicked)
         self.login_button.setVisible(False)
 
-        self.login_status_label = QLabel('')
-        self.login_status_label.setVisible(False)
+        self.setup_status_label = QLabel('')
+        self.setup_status_label.setVisible(False)
 
         remote_container_layout.addWidget(QLabel('Enter your SSH login credentials.'))
         remote_container_layout.addLayout(username_layout)
@@ -416,7 +417,7 @@ class GeoLABEL:
         self.setup_layout.addWidget(self.patch_size_container)
         self.setup_layout.addWidget(self.active_learning_strategy_container)
         self.setup_layout.addWidget(self.mode_container)
-        self.setup_layout.addWidget(self.login_status_label)
+        self.setup_layout.addWidget(self.setup_status_label)
 
         self.setup_box.setVisible(False)
 
@@ -507,10 +508,16 @@ class GeoLABEL:
                 self._on_project_loaded()   # first save only
 
     def _on_project_loaded(self):
+        if self.is_unloaded:
+            return
+
         self.is_open_project = True
         self.scope = QgsExpressionContextUtils.projectScope(self.project)
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
-        self.project_label.setText(f'💻 Project: {self.project.baseName()}')
+
+        if not sip.isdeleted(self.project_label):
+            self.project_label.setText(f'💻 Project: {self.project.baseName()}')
+
         self.folder_button.setText(self.project_folder if self.project_folder else 'Select project folder') # updates the folder button text with the saved folder path or prompts to select a folder if no path is saved
         self.folder_button.adjustSize()
         self.folder_container.setVisible(True) # shows the folder button when a project is loaded
@@ -1228,8 +1235,8 @@ class GeoLABEL:
             self.interface.layerTreeView().setCurrentLayer(layer)
             layer.startEditing()
 
-            for f in layer.getFeatures():
-                layer.deleteFeature(f.id())
+            for feature in layer.getFeatures():
+                layer.deleteFeature(feature.id())
 
             QTimer.singleShot(100, lambda: self.interface.actionAddFeature().trigger())
 
@@ -1240,7 +1247,6 @@ class GeoLABEL:
                 layer.commitChanges()
 
         for site in self.metadata:            
-            QgsMessageLog.logMessage(f'Processing site: {site}', 'GeoLABEL')
             group = self.root.findGroup(site)
             roi_layer = None
 
@@ -1269,8 +1275,9 @@ class GeoLABEL:
 
                         src.write(data, window=window)
 
-                tiff_layer.dataProvider().reloadData()
-                tiff_layer.triggerRepaint()
+                layer = tiff_data['layer']
+                layer.setDataSource(layer.source(), layer.name(), 'gdal')
+                layer.triggerRepaint()
 
         self.interface.mapCanvas().refresh()
 
@@ -1360,18 +1367,23 @@ class GeoLABEL:
         self.patch_size = float(patch_size)
         QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_size', str(self.patch_size))
         self.site_patch_ids = {site: [] for site in self.metadata} # initializes a dictionary to store patch IDs for each site separately
+        site_features = {}
+
+        if self.domain_knowledge_yes.isChecked():
+            all_rank_indices = []
+
         self.site_patch_layers = {site: None for site in self.metadata} # initializes a dictionary to store the patch layers for each site separately
         self.site_patch_ranks = {site: [] for site in self.metadata} # initializes a dictionary to store the ranks for each site separately
         patch_renderer = self._create_patch_renderer() # creates a QgsCategorizedSymbolRenderer to style the patches based on their labels (e.g., different colors for positive, negative, and unlabeled patches)
-        next_patch_id = 0 # initializes patch ID counter to ensure unique IDs across all sites
+        patch_id = 0 # initializes patch ID counter to ensure unique IDs across all sites
 
         for site in self.metadata:
             for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
                 path = tiff_source.split('|')[0]
 
                 # CROP TIFF TO ONLY INCLUDE VALID DATA
-                self.login_status_label.setVisible(True)
-                self.login_status_label.setText(f'Cropping {tiff_source.split("/")[-1]}...')
+                self.setup_status_label.setVisible(True)
+                self.setup_status_label.setText(f'Cropping {tiff_source.split("/")[-1]}...')
                 QApplication.processEvents()
 
                 with rasterio.open(path, 'r') as src:
@@ -1413,13 +1425,12 @@ class GeoLABEL:
                 layer.triggerRepaint()
 
             # GET EXTENT OF ALL TIFFS IN THE SITE
-            self.login_status_label.setText(f'Getting extent of {site} TIFFs...')
+            self.setup_status_label.setText(f'Getting extent of {site} TIFFs...')
             QApplication.processEvents()
 
             extent = None
-            group = self.root.findGroup(site)
 
-            for tree_layer in group.findLayers():
+            for tree_layer in self.root.findGroup(site).findLayers():
                 layer = tree_layer.layer()
 
                 # if there is a ROI layer, use its extent
@@ -1433,7 +1444,7 @@ class GeoLABEL:
                     extent.combineExtentWith(tiff_data['layer'].extent())
 
             # PAD TIFFS TO MATCH EXTENT
-            self.login_status_label.setText(f'Padding {site} TIFFs to match extent...')
+            self.setup_status_label.setText(f'Padding {site} TIFFs to match extent...')
             QApplication.processEvents()
 
             extent_left = math.floor(extent.xMinimum())
@@ -1476,7 +1487,7 @@ class GeoLABEL:
                 layer.triggerRepaint()
 
             # CREATE FEATURES FOR EACH PATCH
-            self.login_status_label.setText(f'Creating {site} patches...')
+            self.setup_status_label.setText(f'Creating {site} patches...')
             QApplication.processEvents()
 
             if self.domain_knowledge_yes.isChecked():
@@ -1507,7 +1518,8 @@ class GeoLABEL:
                     features.append(feature)
 
             features = self._remove_no_data_patches(site, features) # removes patches that contain > 50% no data
-            self.site_patch_ids[site] = list(range(next_patch_id, next_patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
+            site_features[site] = features
+            self.site_patch_ids[site] = list(range(patch_id, patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
             rank_indices = []
 
             # CALCULATE RANKS IF DOMAIN KNOWLEDGE IS ENABLED
@@ -1536,16 +1548,26 @@ class GeoLABEL:
                         else:
                             rank_indices.append(float(array.max() - array.min()))
 
-                self.site_patch_ranks[site] = ((-np.array(rank_indices)).argsort().argsort() + 1).astype(int).tolist()
+                all_rank_indices.extend(rank_indices)
 
-            for i, feature in enumerate(features):
+            patch_id += len(features)
+
+        if self.domain_knowledge_yes.isChecked():
+            patch_ranks = ((-np.array(all_rank_indices)).argsort().argsort() + 1).astype(int).tolist()
+
+        patch_id = 0
+
+        for site in self.metadata:
+            for i, feature in enumerate(site_features[site]):
+                corrected_patch_id = patch_id + i
+
                 if self.domain_knowledge_yes.isChecked():
-                    feature.setAttributes([next_patch_id + i, -1, rank_indices[i], self.site_patch_ranks[site][i]]) # [patch_id, label, rank_index, rank]
+                    feature.setAttributes([corrected_patch_id, -1, all_rank_indices[corrected_patch_id], patch_ranks[corrected_patch_id]]) # [patch_id, label, rank_index, rank]
                 else:
-                    feature.setAttributes([next_patch_id + i, -1])  # [patch_id, label]
+                    feature.setAttributes([corrected_patch_id, -1])  # [patch_id, label]
 
-            next_patch_id += len(features)
-            QgsMessageLog.logMessage(f'Generated {len(features)} patches for {site}', 'GeoLABEL')
+            QgsMessageLog.logMessage(f'Generated {len(site_features[site])} patches for {site}', 'GeoLABEL')
+            patch_id += len(site_features[site])
 
             # Create fields
             fields = QgsFields()
@@ -1561,13 +1583,14 @@ class GeoLABEL:
             provider = layer.dataProvider()
             provider.addAttributes(fields)
             layer.updateFields()
-            provider.addFeatures(features)
+            provider.addFeatures(site_features[site])
 
             # Save to GeoJSON
             patch_geojson_path = os.path.join(self.project_folder, f'{site}_patches.geojson')
             save_options = QgsVectorFileWriter.SaveVectorOptions()
             save_options.driverName = 'GeoJSON'
             save_options.fileEncoding = 'UTF-8'
+            group = self.root.findGroup(site)
 
             for tree_layer in group.findLayers():
                 if tree_layer.layer().name() == f'{site}_patches':
@@ -1582,7 +1605,7 @@ class GeoLABEL:
             group.insertLayer(0, layer)
             self.interface.setActiveLayer(layer) # sets the newly created patches layer as the active layer in QGIS
 
-        self.num_patches = next_patch_id  # stores the total number of patches generated across all sites to keep track of progress and for use in labeling and table population
+        self.num_patches = patch_id  # stores the total number of patches generated across all sites to keep track of progress and for use in labeling and table population
         QgsExpressionContextUtils.setProjectVariable(self.project, 'num_patches', self.num_patches) # saves the total number of patches to the project settings to preserve state across sessions
         self.patch_ids = list(range(self.num_patches)) # stores the list of patch IDs for easy reference when updating labels based on user input in the table
         QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_ids', json.dumps(self.patch_ids))
@@ -1593,7 +1616,7 @@ class GeoLABEL:
         QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL')
         self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
         self.active_learning_strategy_container.setVisible(True)
-        self.login_status_label.setVisible(False)
+        self.setup_status_label.setVisible(False)
 
     def _remove_no_data_patches(self, site, features):
         filtered_features = []
@@ -1736,18 +1759,18 @@ class GeoLABEL:
         for line in response.iter_lines():
             if line:
                 data = json.loads(line.decode('utf-8'))
-                self.login_status_label.setVisible(True)
                 QApplication.processEvents()
                 scroll_bar = self.panel.widget().verticalScrollBar()
                 scroll_bar.setValue(scroll_bar.maximum())
 
                 if 'step' in data:
-                    self.login_status_label.setText(data['step'])
+                    self.setup_status_label.setText(data['step'])
+                    self.setup_status_label.setVisible(True)
                     QApplication.processEvents()
                 elif 'status' in data:
                     self.job_id = data['job_id']
                     compute_node = data['compute_node']
-                    self.login_status_label.setText(f'Job ID: {self.job_id}, compute node: {compute_node}')
+                    self.setup_status_label.setText(f'Job ID: {self.job_id}, compute node: {compute_node}')
                     self.login_button.setVisible(False)
                     self.labeling_section.setVisible(True)
 
@@ -1776,7 +1799,8 @@ class GeoLABEL:
 
     def _calculate_statistics(self):
         if not self.statistics:
-            QgsMessageLog.logMessage('Calculating statistics...', 'GeoLABEL')
+            self.progress_label.setText('Calculating statistics...')
+            self.progress_label.setVisible(True)
             QApplication.processEvents()
             modality_statistics = {}
 
@@ -1817,6 +1841,8 @@ class GeoLABEL:
 
             with open(os.path.join(self.project_folder, 'statistics.json'), 'w') as f:
                 json.dump(self.statistics, f, indent=4)
+
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {len(self.patches_labeled)}/{self.num_patches}')
 
     def _check_docker_running(self):
         result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True)
@@ -1977,7 +2003,8 @@ class GeoLABEL:
             if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
                 response = requests.post(f'http://localhost:8000/train',
                                          json={'mode': self.mode,
-                                               'patch_labels': {patch_id: label_value for patch_id, label_value in self.patch_labels.items() if label_value != -1},
+                                            #    'patch_labels': {patch_id: label_value for patch_id, label_value in self.patch_labels.items() if label_value != -1},
+                                               'patch_labels': self.patch_labels,
                                                'current_batch_patch_ids': self.current_batch_patch_ids},
                                          stream=True)
 
@@ -2090,14 +2117,14 @@ class GeoLABEL:
         focused_gray_rule.setLabel('Focused')
         gray_rule.appendChild(focused_gray_rule)
 
-        # Red patches (drawn on top)
+        # Red patches
         red_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.red, 1))
         red_rule.setFilterExpression('"label" = 0')
         red_rule.setLabel('Empty (0)')
         root_rule.appendChild(red_rule)
 
-        # Green patches (drawn on top)
-        green_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.green, 1))
+        # Green patches
+        green_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.green, 2))
         green_rule.setFilterExpression('"label" = 1')
         green_rule.setLabel('Detection (1)')
         root_rule.appendChild(green_rule)
@@ -2173,24 +2200,26 @@ class GeoLABEL:
         QgsMessageLog.logMessage(f'Focused patch ID: {focused_patch_id}', 'GeoLABEL')
 
         if focused_patch_id:
-            self._remove_highlight(focused_patch_id)
+            self._remove_highlight(int(focused_patch_id))
 
     def _on_project_cleared(self): # called when the project is cleared, a new project is selected, or the project is closed, but the plugin may still be loaded
         self._on_plugin_reloaded()
 
         # Reset UI elements
-        while self.modality_tags_layout.count():
-            item = self.modality_tags_layout.takeAt(0)
-            w = item.widget()
+        if hasattr(self, 'modality_tags_layout') and not sip.isdeleted(self.modality_tags_layout):
+            while self.modality_tags_layout.count():
+                item = self.modality_tags_layout.takeAt(0)
+                w = item.widget()
 
-            if w:
-                w.deleteLater()
+                if w:
+                    w.deleteLater()
 
-        while self.site_tables_layout.count():
-            child = self.site_tables_layout.takeAt(0)
+        if hasattr(self, 'site_tables_layout') and not sip.isdeleted(self.site_tables_layout):
+            while self.site_tables_layout.count():
+                child = self.site_tables_layout.takeAt(0)
 
-            if child.widget():
-                child.widget().deleteLater()
+                if child.widget():
+                    child.widget().deleteLater()
 
         self.domain_knowledge_yes.setAutoExclusive(False)
         self.domain_knowledge_no.setAutoExclusive(False)
