@@ -1812,7 +1812,9 @@ class GeoLABEL:
                     if modality not in modality_statistics:
                         modality_statistics[modality] = {'sum': np.zeros(len(selected_bands), dtype=np.float64),
                                                          'sum_of_squares': np.zeros(len(selected_bands), dtype=np.float64),
-                                                         'count': np.zeros(len(selected_bands), dtype=np.int64)}
+                                                         'count': np.zeros(len(selected_bands), dtype=np.int64),
+                                                         'min': np.full(len(selected_bands), np.inf, dtype=np.float64),
+                                                         'max': np.full(len(selected_bands), -np.inf, dtype=np.float64)}
 
                     with rasterio.open(tiff_source) as src:
                         for _, window in src.block_windows(1):
@@ -1825,6 +1827,8 @@ class GeoLABEL:
                                     modality_statistics[modality]['sum'][band_idx] += valid_pixels.sum()
                                     modality_statistics[modality]['sum_of_squares'][band_idx] += (valid_pixels ** 2).sum()
                                     modality_statistics[modality]['count'][band_idx] += valid_pixels.size
+                                    modality_statistics[modality]['min'][band_idx] = min(modality_statistics[modality]['min'][band_idx], valid_pixels.min())
+                                    modality_statistics[modality]['max'][band_idx] = max(modality_statistics[modality]['max'][band_idx], valid_pixels.max())
 
             self.statistics = {}
 
@@ -1832,8 +1836,10 @@ class GeoLABEL:
                 count = statistics['count']
                 means = statistics['sum'] / count
                 stds = np.sqrt(statistics['sum_of_squares'] / count - means ** 2)
+                mins = statistics['min']
+                maxs = statistics['max']
 
-                self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist()}
+                self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist(), 'mins': mins.tolist(), 'maxs': maxs.tolist()}
 
             QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL')
             QApplication.processEvents()
