@@ -33,8 +33,11 @@ def get_batch_patch_ids(active_learning_strategy, unlabeled_patch_ids, unlabeled
                         num_processed_patches += 1
                         yield json.dumps({'progress': round(num_processed_patches / num_unlabeled_patches * 100)}) + '\n'
 
-            reverse_sort = active_learning_strategy == 'Certainty'
-            ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=reverse_sort)
+            if active_learning_strategy == 'Uncertainty':
+                ranked = sorted(predictions.items(), key=lambda x: abs(x[1])) # sorts logits from lowest magnitude (most uncertain) to highest magnitude (least uncertain)
+            else:
+                ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=True) # sorts logits from highest to lowest
+
             batch_patch_ids = [patch_id for patch_id, _ in ranked[:batch_size]]
             yield json.dumps({'batch_patch_ids': batch_patch_ids}) + '\n'
 
