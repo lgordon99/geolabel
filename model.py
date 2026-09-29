@@ -16,7 +16,14 @@ class ConvNeXtV2AEncoder(nn.Module):
             if (dwconv := getattr(module, 'conv_dw', None)) is not None:
                 dwconv.forward = types.MethodType((lambda self, x, *args, **kwargs: type(self).forward(self, x.contiguous(), *args, **kwargs)), dwconv)
 
+        self.model.requires_grad_(False)
+
     def forward(self, images):
+        _, _, height, width = images.shape
+
+        if height < 32 or width < 32:
+            images = nn.functional.interpolate(images, size=(32, 32), mode='bilinear', align_corners=False)
+
         embeddings = self.model(images) # extracts the final block's embeddings
 
         return embeddings
@@ -66,9 +73,10 @@ class GeoLABELModel(nn.Module):
     def forward(self, patch_dict):
         predictions = self.decoders(self.encoders(patch_dict))
         weighted_predictions = {modality: predictions[modality] * self.modality_weights[modality] for modality in predictions}
-        print(sum(weighted_predictions.values()).squeeze(-1).shape)
+        logits = sum(weighted_predictions.values()).squeeze(-1)
+        print(logits.shape)
 
-        return sum(weighted_predictions.values()).squeeze(-1)
+        return logits
 
 class Model(LightningModule):
     def __init__(self, modality_num_bands, modality_weights):
@@ -87,7 +95,7 @@ class Model(LightningModule):
 
     def training_step(self, batch):
         patch_ids, patch_dict, labels = batch
-        logits = self(patch_dict)
-        loss = self.criterion(logits, labels.float())
+        logit_dict = self.model.decoders(self.model.encoders(patch_dict))
+        loss = sum(self.criterion(modality_logits.squeeze(-1), labels.float()) for modality_logits in logit_dict.values())
 
         return loss
