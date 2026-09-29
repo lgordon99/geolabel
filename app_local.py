@@ -1,11 +1,21 @@
 # IMPORTS #
+from app_utils import get_batch_patch_ids
 from datamodule import GeoLABELDataModule
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
+from io import BytesIO
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import Callback
+from matplotlib import cm
 from model import Model
+from PIL import Image, ImageDraw
+from rasterio import features
+from sam2.sam2_image_predictor import SAM2ImagePredictor
+from scipy import ndimage
+from scipy.ndimage import binary_fill_holes
 from torch.utils.data import DataLoader, default_collate, Subset
+import base64
+import concurrent.futures
 import json
 import numpy as np
 import random
@@ -18,13 +28,78 @@ import torch
 import traceback
 import queue
 
+# GLOBAL #
 sys.stdout.reconfigure(line_buffering=True)
 app = FastAPI()
 modality_num_bands = None
 datamodule = None
 model = None
 modality_performance = None
+sam2_segmenter = None
 training_queue = queue.Queue()
+
+def get_modality_weights(modality_performance):
+    modality_accuracies = {modality: stats['correct'] / stats['total'] if stats['total'] else 0 for modality, stats in modality_performance.items()}
+    accuracy_sum = sum(modality_accuracies.values())
+
+    if accuracy_sum > 0:
+        modality_weights = {modality: accuracy / accuracy_sum for modality, accuracy in modality_accuracies.items()}
+    else:
+        modality_weights = {modality: 1 / len(modality_accuracies) for modality in modality_accuracies}
+
+    return modality_weights
+
+async def run_train(data):
+    global model
+
+    mode = data['mode']
+
+    if mode == 'Local':
+        # update patch labels
+        patch_labels = {int(k): v for k, v in data['patch_labels'].items()}
+        datamodule.update_labels(patch_labels)
+
+        # update modality weights
+        current_batch_patch_ids = [int(patch_id) for patch_id in data['current_batch_patch_ids']]
+        labeled_batch_patch_ids = [patch_id for patch_id in current_batch_patch_ids if patch_labels[patch_id] != -1]
+
+        if labeled_batch_patch_ids:
+            last_batch_dataloader = DataLoader(Subset(datamodule.dataset, labeled_batch_patch_ids), batch_size=len(labeled_batch_patch_ids))
+            model.eval()
+
+            with torch.no_grad():
+                for patch_ids, patch_dict, labels in last_batch_dataloader:
+                    for modality in modality_performance:
+                        modality_patches = patch_dict[modality]
+                        valid = modality_patches.any(dim=(1,2,3))
+
+                        if valid.any():
+                            valid_patches = modality_patches[valid]
+                            valid_labels = labels[valid]
+                            logits = model.model.decoders.decoders[modality](model.model.encoders.encoders[modality](valid_patches))
+                            predictions = (logits > 0).long()
+                            modality_performance[modality]['correct'] += (predictions == valid_labels).sum().item()
+                            modality_performance[modality]['total'] += valid.sum().item()
+
+        modality_weights = get_modality_weights(modality_performance)
+        yield json.dumps({'modality_performance': modality_performance, 'modality_weights': modality_weights}) + '\n'
+
+        # train model
+        trainer = Trainer(max_epochs=10, log_every_n_steps=1, callbacks=[TrainingProgressCallback()]) # resets trainer
+        model = Model(modality_num_bands, modality_weights) # resets model
+        threading.Thread(target=trainer.fit, args=(model, datamodule.labeled_dataloader())).start()
+
+        while True:
+            progress = training_queue.get()
+
+            if progress:
+                yield json.dumps(progress) + '\n'
+            else:
+                break
+
+        yield json.dumps({'status': 'Model trained'}) + '\n'  # trains model on labeled patches
+    elif mode == 'Remote':
+        response = requests.post('http://localhost:9000/train', json=data)
 
 class TrainingProgressCallback(Callback):
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
@@ -32,14 +107,6 @@ class TrainingProgressCallback(Callback):
 
     def on_train_end(self, trainer, pl_module):
         training_queue.put(None)
-
-trainer = Trainer(max_epochs=10, log_every_n_steps=1, callbacks=[TrainingProgressCallback()])
-
-def get_modality_weights(modality_performance):
-    modality_accuracies = {modality: modality_performance[modality]['correct'] / modality_performance[modality]['total'] for modality in modality_performance}
-    modality_weights = {modality: modality_accuracies[modality] / sum(modality_accuracies.values()) for modality in modality_accuracies}
-
-    return modality_weights
 
 # ENDPOINTS #
 
@@ -57,9 +124,6 @@ async def ssh_login(request: Request):
         password = data['password']
         two_fa_code = data['two_fa_code']
         project_name = data['project_name']
-        patch_paths = data['patch_paths']
-        tiff_paths = data['tiff_paths']
-        # PASS METADATA PATH OR PROJECT FOLDER PATH TO READ METADATA AND RSYNC METADATA JSON TO HPC
 
         socket_path = f'/tmp/ssh_mux_{remote_host}_22_{username}'
         remote_dir = f'geolabel_{project_name}'
@@ -72,25 +136,28 @@ async def ssh_login(request: Request):
 
         # Create the remote directory
         yield json.dumps({'step': 'Creating the remote directory...'}) + '\n'
-        subprocess.run(ssh_command + ['mkdir', '-p', remote_dir], check=True)
+        subprocess.run(ssh_command + ['mkdir', '-p'] + [f'{remote_dir}/data/{site}' for site in data['patch_paths']], check=True)
 
-        # Rsync code files
-        yield json.dumps({'step': 'Copying code files to the remote server...'}) + '\n'
-        subprocess.run(rsync_command + ['app_remote.py', 'RemoteDockerfile', 'run_remote_container.sh', f'{username}@{remote_host}:~/{remote_dir}/'], check=True)
+        # Rsync files
+        yield json.dumps({'step': 'Copying files to the remote server...'}) + '\n'
 
-        # Rsync patch GeoJSONs
-        yield json.dumps({'step': 'Copying patch GeoJSONs to the remote server...'}) + '\n'
+        paths_to_copy = [data['metadata_path'], data['statistics_path'], 'app_remote.py', 'app_utils.py', 'RemoteDockerfile', 'run_remote_container.sh']
 
-        for site, path in patch_paths.items():
-            subprocess.run(ssh_command + ['mkdir', '-p', f'{remote_dir}/data/{site}'], check=True)
-            subprocess.run(rsync_command + [path, f'{username}@{remote_host}:{remote_dir}/data/{site}'], check=True)
+        for site in data['patch_paths']:
+            paths_to_copy.extend([data['patch_paths'][site]] + data['tiff_paths'][site])
 
-        # Rsync TIFFs
-        for site, paths in tiff_paths.items():
-            yield json.dumps({'step': f'Copying {site} TIFFs to the remote server...'}) + '\n'
+        print(paths_to_copy)
 
-            for path in paths:
-                subprocess.run(rsync_command + [path, f'{username}@{remote_host}:{remote_dir}/data/{site}'], check=True)
+        def copy_site_data(site):
+            site_files = [data['patch_paths'][site]] + data['tiff_paths'][site]
+            subprocess.run(rsync_command + site_files + [f'{username}@{remote_host}:{remote_dir}/data/{site}'], check=True)
+
+        with concurrent.futures.ThreadPoolExecutor() as executor:
+            futures = [executor.submit(subprocess.run, rsync_command + [data['metadata_path'], data['statistics_path'], 'app_remote.py', 'app_utils.py', 'RemoteDockerfile', 'run_remote_container.sh', f'{username}@{remote_host}:~/{remote_dir}/'], check=True),
+                       *[executor.submit(copy_site_data, site) for site in data['patch_paths']]]
+
+            for future in concurrent.futures.as_completed(futures):
+                future.result()  # re-raises any subprocess errors
 
         # Submit job and record the job ID and compute node
         yield json.dumps({'step': 'Submitting job to the remote server...'}) + '\n'
@@ -120,19 +187,10 @@ async def ssh_login(request: Request):
 
     return StreamingResponse(run_login(), media_type='application/x-ndjson') # returns the response as a stream of JSON objects
 
-# @app.post('/calculate_statistics')
-# async def calculate_statistics(request: Request):
-#     data = await request.json()
-#     modalities = data['modalities']
-#     tiff_paths = data['tiff_paths']
-#     metadata_path = data['metadata_path']
-
-#     modality_pixels = {modality: [] for modality in modalities}
-#     for 
-
 @app.post('/setup')
 async def setup(request: Request):
-    global datamodule, modality_num_bands, modality_performance, model
+    global datamodule, modality_num_bands, modality_performance, model, sam2_segmenter
+
     data = await request.json()
     datamodule = GeoLABELDataModule(data['metadata_path'], data['patch_paths'], data['statistics'])
     metadata = json.load(open(data['metadata_path']))
@@ -146,6 +204,7 @@ async def setup(request: Request):
         modality_weights = {modality: 1 / len(modality_num_bands) for modality in modality_num_bands}
 
     model = Model(modality_num_bands, modality_weights) # initializes model
+    sam2_segmenter = SAM2ImagePredictor.from_pretrained('facebook/sam2-hiera-tiny', device='cpu')
 
     return {'status': 'Setup complete'}
 
@@ -156,112 +215,122 @@ async def get_batch(request: Request):
 
     async def run_get_batch():
         if mode == 'Local':
-            active_learning_strategy = data['active_learning_strategy']
-            unlabeled_patch_ids = data['unlabeled_patch_ids']
-            batch_size = min(8, len(unlabeled_patch_ids))
+            result = get_batch_patch_ids(data['active_learning_strategy'], data['unlabeled_patch_ids'], data.get('unlabeled_patch_ranks'), model, datamodule)
 
-            if active_learning_strategy == 'Random':
-                batch_patch_ids = random.sample(unlabeled_patch_ids, batch_size) # random sampling
-            elif active_learning_strategy == 'Heuristic':
-                unlabeled_patch_ranks = data['unlabeled_patch_ranks']
-                pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
-                pairs.sort(key=lambda x: x[1]) # sorting by ranks
-                batch_patch_ids = [patch_id for patch_id, _ in pairs[:batch_size]]
-            elif active_learning_strategy in ['Uncertainty', 'Certainty']:
-                predictions = {}
-                num_processed_patches = 0
-                num_unlabeled_patches = len(datamodule.unlabeled_ids)
-                model.eval()
-
-                with torch.no_grad():
-                    for patch_ids, patch_dict, _ in datamodule.unlabeled_dataloader():
-                        logits = model(patch_dict)
-
-                        for patch_id, logit in zip(patch_ids, logits):
-                            predictions[patch_id.item()] = logit.item()
-                            num_processed_patches += 1
-                            yield json.dumps({'progress': round(num_processed_patches / num_unlabeled_patches * 100)}) + '\n'
-
-                if active_learning_strategy == 'Uncertainty':
-                    ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=False)
-                elif active_learning_strategy == 'Certainty':
-                    ranked = sorted(predictions.items(), key=lambda x: x[1], reverse=True)
-
-                batch_patch_ids = [patch_id for patch_id, _ in ranked[:batch_size]]
-            elif active_learning_strategy == 'MultimodAL':
-                print('MultimodAL')
-                unlabeled_patch_ranks = data['unlabeled_patch_ranks']
-                pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
-                pairs.sort(key=lambda x: x[1]) # sorting by ranks
-                i = 0
-                batch_patch_ids = []
-                model.eval()
-
-                while len(batch_patch_ids) < batch_size:
-                    patch_id = pairs[i][0]
-
-                    with torch.no_grad():
-                        _, patch_dict, _ = datamodule.dataset[patch_id]
-                        logit = model(default_collate([patch_dict]))
-                        prediction = torch.sigmoid(logit).item()
-
-                    classification = np.random.binomial(1, prediction)
-                    i += 1
-
-                    if classification == 1:
-                        batch_patch_ids.append(patch_id)
-                        yield json.dumps({'progress': round(len(batch_patch_ids) / batch_size * 100)}) + '\n'
-
-                    if i == len(pairs):
-                        break
+            if isinstance(result, list):
+                yield json.dumps({'batch_patch_ids': result}) + '\n'
+            else:
+                for line in result:
+                    yield line
         elif mode == 'Remote':
-            response = requests.post('http://localhost:9000/get_batch', json=data)
-            batch_patch_ids = response.json()['batch_patch_ids']
+            response = requests.post('http://localhost:9000/get_batch', json=data, stream=True)
 
-        yield json.dumps({'batch_patch_ids': batch_patch_ids}) + '\n'
+            for line in response.iter_lines():
+                if line:
+                    result = json.loads(line.decode('utf-8'))
+
+                    # if 'batch_patch_ids' in data:
+                    #     yield json.dumps({'batch_patch_ids': data['batch_patch_ids']}) + '\n'
+            # batch_patch_ids = response.json()['batch_patch_ids']
+            # yield json.dumps({'batch_patch_ids': response.json()['batch_patch_ids']}) + '\n'
 
     return StreamingResponse(run_get_batch(), media_type='application/x-ndjson')
 
 @app.post('/train')
 async def train(request: Request):
-    global model
     data = await request.json()
-    datamodule.update_labels({int(patch_id): label for patch_id, label in data['patch_labels'].items()})
 
-    # update modality weights
-    current_batch_patch_ids = data['current_batch_patch_ids']
-    last_batch_dataloader = DataLoader(Subset(datamodule.dataset, current_batch_patch_ids), batch_size=len(current_batch_patch_ids))
-    model.eval()
+    async def stream():
+        async for msg in run_train(data):
+            yield msg if isinstance(msg, str) else json.dumps(msg) + '\n'
 
-    with torch.no_grad():
-        for patch_ids, patch_dict, labels in last_batch_dataloader:
-            for modality in modality_performance:
-                modality_patches = patch_dict[modality]
-                valid = modality_patches.any(dim=(1,2,3))
+    return StreamingResponse(stream(), media_type='application/x-ndjson')
 
-                if valid.any():
-                    valid_patches = modality_patches[valid]
-                    valid_labels = labels[valid]
-                    logits = model.model.decoders.decoders[modality](model.model.encoders.encoders[modality](valid_patches))
-                    predictions = (logits > 0).long()
-                    modality_performance[modality]['correct'] += (predictions == valid_labels).sum().item()
-                    modality_performance[modality]['total'] += valid.sum().item()
+@app.post('/classify')
+async def classify(request: Request):
+    global model
 
-    async def train_model():
-        modality_weights = get_modality_weights(modality_performance)
-        yield json.dumps({'modality_performance': modality_performance, 'modality_weights': modality_weights}) + '\n'
+    data = await request.json()
 
-        model = Model(modality_num_bands, modality_weights) # resets model
-        threading.Thread(target=trainer.fit, args=(model, datamodule.labeled_dataloader())).start()
+    async def stream():
+        global model
 
-        while True:
-            progress = training_queue.get()
+        async for msg in run_train(data):
+            yield msg if isinstance(msg, str) else json.dumps(msg) + '\n'
 
-            if progress:
-                yield json.dumps(progress) + '\n'
-            else:
-                break
+        predictions = {}
+        num_processed_patches = 0
+        num_unlabeled_patches = len(datamodule.unlabeled_ids)
+        model.eval()
 
-        yield json.dumps({'status': 'Model trained'}) + '\n'  # trains model on labeled patches
+        with torch.no_grad():
+            for patch_ids, patch_dict, _ in datamodule.unlabeled_dataloader():
+                probabilities = torch.sigmoid(model(patch_dict))
 
-    return StreamingResponse(train_model(), media_type='application/x-ndjson')
+                for patch_id, probability in zip(patch_ids, probabilities):
+                    predictions[patch_id.item()] = probability.item()
+                    num_processed_patches += 1
+                    yield json.dumps({'progress': round(num_processed_patches / num_unlabeled_patches * 100)}) + '\n'
+
+        yield json.dumps({'predictions': predictions}) + '\n'
+
+    return StreamingResponse(stream(), media_type='application/x-ndjson')
+
+@app.post('/segment')
+async def segment(request: Request):
+    global sam2_segmenter
+
+    data = await request.json()
+    image = Image.open(BytesIO(base64.b64decode(data['image'])))
+    point = np.array([data['point']], dtype=np.float32) # [x, y]
+
+    if image.mode == 'L':
+        normalized = np.array(image, dtype=np.uint8).astype(np.float32) / 255
+        rgba = cm.turbo(normalized)
+        image = (rgba[..., :3] * 255).astype(np.uint8)
+    else:
+        image = np.array(image.convert('RGB'))
+
+    print(
+            f"[segment] dtype={image.dtype} shape={image.shape} "
+            f"min={image.min()} max={image.max()} mean={image.mean():.1f} point={point.tolist()}"
+        )
+    # What SAM actually sees (compare to your QGIS debug PNG)
+    Image.fromarray(image).save('/tmp/sam_received.png')
+    debug = Image.fromarray(image)
+    draw = ImageDraw.Draw(debug)
+    x, y = float(point[0, 0]), float(point[0, 1])
+    r = 6
+    draw.ellipse((x - r, y - r, x + r, y + r), outline=(255, 0, 255), width=2)
+    draw.line((x - r - 2, y, x + r + 2, y), fill=(255, 0, 255), width=2)
+    draw.line((x, y - r - 2, x, y + r + 2), fill=(255, 0, 255), width=2)
+    debug.save('/tmp/sam_received_with_point.png')
+    # END OF DEBUG
+
+    with torch.inference_mode():
+        sam2_segmenter.set_image(image)
+        masks, scores, _ = sam2_segmenter.predict(point_coords=point, point_labels=np.array([1]), multimask_output=False)
+
+    mask = masks[0].astype(bool)
+
+
+    # Overlay mask + prompt on the image SAM used
+    overlay = image.astype(np.float32).copy()
+    color = np.array([255, 0, 255], dtype=np.float32)  # magenta
+    alpha = 0.45
+    overlay[mask] = (1.0 - alpha) * overlay[mask] + alpha * color
+    debug = Image.fromarray(overlay.astype(np.uint8))
+    draw = ImageDraw.Draw(debug)
+    x, y = float(point[0, 0]), float(point[0, 1])
+    r = 6
+    draw.ellipse((x - r, y - r, x + r, y + r), outline=(0, 255, 255), width=2)
+    draw.line((x - r - 2, y, x + r + 2, y), fill=(0, 255, 255), width=2)
+    draw.line((x, y - r - 2, x, y + r + 2), fill=(0, 255, 255), width=2)
+    debug.save('/tmp/sam_received_with_mask.png')
+
+    polygons, n = ndimage.label(mask)
+    mask = polygons == polygons[int(round(point[0, 1])), int(round(point[0, 0]))]
+    mask = binary_fill_holes(mask)
+    polygon = next(geometry for geometry, value in features.shapes(mask.astype(np.uint8), mask=mask) if value == 1)
+
+    return {'polygon': polygon, 'score': scores[0].item()}
