@@ -18,6 +18,8 @@ def get_batch_patch_ids(active_learning_strategy, unlabeled_patch_ids, unlabeled
         pairs.sort(key=lambda x: x[1]) # sorting by ranks
         return [patch_id for patch_id, _ in pairs[:batch_size]]
     elif active_learning_strategy in ['Uncertainty', 'Certainty']:
+        device = next(model.parameters()).device
+
         def generate():
             predictions = {}
             num_processed_patches = 0
@@ -26,6 +28,7 @@ def get_batch_patch_ids(active_learning_strategy, unlabeled_patch_ids, unlabeled
 
             with torch.no_grad():
                 for patch_ids, patch_dict, _ in datamodule.unlabeled_dataloader():
+                    patch_dict = {modality: modality_patches.to(device) for modality, modality_patches in patch_dict.items()}
                     logits = model(patch_dict)
 
                     for patch_id, logit in zip(patch_ids, logits):
@@ -43,6 +46,8 @@ def get_batch_patch_ids(active_learning_strategy, unlabeled_patch_ids, unlabeled
 
         return generate()
     elif active_learning_strategy == 'MultimodAL':
+        device = next(model.parameters()).device
+
         def generate():
             pairs = list(zip(unlabeled_patch_ids, unlabeled_patch_ranks))
             pairs.sort(key=lambda x: x[1]) # sorting by ranks
@@ -55,7 +60,9 @@ def get_batch_patch_ids(active_learning_strategy, unlabeled_patch_ids, unlabeled
 
                 with torch.no_grad():
                     _, patch_dict, _ = datamodule.dataset[patch_id]
-                    logit = model(default_collate([patch_dict]))
+                    patch_dict_tensor = default_collate([patch_dict])
+                    patch_dict = {modality: modality_patches.to(device) for modality, modality_patches in patch_dict_tensor.items()}
+                    logit = model(patch_dict)
                     prediction = torch.sigmoid(logit).item()
 
                 classification = np.random.binomial(1, prediction)

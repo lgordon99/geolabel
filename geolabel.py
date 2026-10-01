@@ -1,4 +1,5 @@
 # imports
+from .local_mode import local_server
 from qgis.core import (
     QgsProject,
     QgsRasterLayer,
@@ -67,6 +68,7 @@ import requests
 import shutil
 import sip
 import subprocess
+import sys
 import time
 
 light_red = QColor(255, 200, 200)
@@ -400,7 +402,7 @@ class GeoLABEL:
 
         self.mode_dropdown = QComboBox()
         self.mode_dropdown.setStyleSheet(self.dropdown_style)
-        self.mode_dropdown.addItems(['Select...', 'Local', 'Remote'])
+        self.mode_dropdown.addItems(['Select...', 'Local', 'Docker', 'Remote'])
         self.mode_dropdown.setCurrentIndex(0)
         self.mode_dropdown.currentTextChanged.connect(self._on_mode_changed)
 
@@ -503,6 +505,7 @@ class GeoLABEL:
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
+        self.progress_bar.setMinimumWidth(320)
         self.progress_bar.setVisible(False)
 
         ## PATCH ID & LABELS TABLE ##
@@ -2066,6 +2069,10 @@ class GeoLABEL:
         self.start_labeling_button.setVisible(False)
 
         if self.mode == 'Local':
+            self._calculate_statistics() # calculates the statistics of the TIFFs for each site
+            self._start_local_server()
+            self._run_setup()
+        if self.mode == 'Docker':
             self._calculate_statistics() # calculates the statistics of the tiffs for each site
             self._start_docker_container()
             self._run_setup()
@@ -2130,11 +2137,70 @@ class GeoLABEL:
 
         self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
 
+    def _start_local_server(self):
+        local_server.stop_local_server()
+        self._save_metadata()
+
+        metadata = json.loads(QgsExpressionContextUtils.projectScope(self.project).variable('metadata'))
+
+        with open(os.path.join(self.project_folder, 'metadata.json'), 'w') as f:
+            json.dump(metadata, f, indent=4)
+
+        ready, status_msg = local_server.get_venv_status()
+
+        if not ready:
+            self.progress_label.setText('Installing Local mode dependencies...')
+            self.progress_label.setVisible(True)
+            self.progress_bar.setVisible(True)
+            self.progress_bar.setValue(0)
+            QApplication.processEvents()
+
+            def on_progress(percent, message):
+                self.progress_bar.setValue(int(percent))
+                self.progress_bar.setFormat(f'{message} (%p%)')
+                QApplication.processEvents()
+
+            ok, msg = local_server.create_venv_and_install(progress_callback=on_progress)
+            self.progress_bar.setVisible(False)
+
+            if not ok:
+                self.progress_label.setText(f'Local install failed: {msg}')
+                QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Critical)
+                return False
+
+        self.progress_label.setText('Starting Local server...')
+        self.progress_label.setVisible(True)
+        QApplication.processEvents()
+        ok, msg = local_server.start_local_server()
+
+        if not ok:
+            self.progress_label.setText(f'Local server failed: {msg}')
+            QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Critical)
+            return False
+
+        QgsMessageLog.logMessage(msg, 'GeoLABEL')
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
+
+        return True
+
+    def _check_local_server_running(self):
+        try:
+            response = requests.get('http://127.0.0.1:8000/', timeout=2)
+            return response.ok
+        except Exception:
+            return False
+
     def _check_docker_running(self):
         result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True)
 
         if result.returncode != 0:
-            subprocess.run(['open', '-a', 'Docker'])
+            if sys.platform == 'darwin':
+                subprocess.run(['open', '-a', 'Docker'])
+            elif sys.platform == 'win32':
+                subprocess.Popen([os.path.expandvars(r'%ProgramFiles%\Docker\Docker\Docker Desktop.exe')], close_fds=True)
+            else:
+                QgsMessageLog.logMessage('Docker is not running. Start Docker and try again.', 'GeoLABEL', Qgis.Warning)
+
             time.sleep(1)
             self._check_docker_running()
 
@@ -2173,7 +2239,7 @@ class GeoLABEL:
 
                 if response.ok:
                     online = True
-                    QgsMessageLog.logMessage('Local server online', 'GeoLABEL')
+                    QgsMessageLog.logMessage('Docker server online', 'GeoLABEL')
                     QApplication.processEvents()
             except Exception:
                 time.sleep(1)
@@ -2770,6 +2836,7 @@ class GeoLABEL:
 
             self.job_id = None
 
+        local_server.stop_local_server()
         self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
         focused_patch_id = QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id')

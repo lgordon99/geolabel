@@ -31,6 +31,7 @@ import queue
 # GLOBAL #
 sys.stdout.reconfigure(line_buffering=True)
 app = FastAPI()
+DEVICE = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
 modality_num_bands = None
 datamodule = None
 model = None
@@ -54,7 +55,7 @@ async def run_train(data):
 
     mode = data['mode']
 
-    if mode == 'Local':
+    if mode in ['Local', 'Docker']:
         # update patch labels
         patch_labels = {int(k): v for k, v in data['patch_labels'].items()}
         datamodule.update_labels(patch_labels)
@@ -65,7 +66,7 @@ async def run_train(data):
 
         if labeled_batch_patch_ids:
             last_batch_dataloader = DataLoader(Subset(datamodule.dataset, labeled_batch_patch_ids), batch_size=len(labeled_batch_patch_ids))
-            model.eval()
+            model.to(DEVICE).eval()
 
             with torch.no_grad():
                 for patch_ids, patch_dict, labels in last_batch_dataloader:
@@ -74,8 +75,8 @@ async def run_train(data):
                         valid = modality_patches.any(dim=(1,2,3))
 
                         if valid.any():
-                            valid_patches = modality_patches[valid]
-                            valid_labels = labels[valid]
+                            valid_patches = modality_patches[valid].to(DEVICE)
+                            valid_labels = labels[valid].to(DEVICE)
                             logits = model.model.decoders.decoders[modality](model.model.encoders.encoders[modality](valid_patches))
                             predictions = (logits > 0).long()
                             modality_performance[modality]['correct'] += (predictions == valid_labels).sum().item()
@@ -85,8 +86,8 @@ async def run_train(data):
         yield json.dumps({'modality_performance': modality_performance, 'modality_weights': modality_weights}) + '\n'
 
         # train model
-        trainer = Trainer(max_epochs=10, log_every_n_steps=1, callbacks=[TrainingProgressCallback()]) # resets trainer
-        model = Model(modality_num_bands, modality_weights) # resets model
+        trainer = Trainer(max_epochs=10, log_every_n_steps=1, callbacks=[TrainingProgressCallback()], accelerator='mps' if DEVICE.type == 'mps' else 'auto', devices=1) # resets trainer
+        model = Model(modality_num_bands, modality_weights).to(DEVICE) # resets model
         threading.Thread(target=trainer.fit, args=(model, datamodule.labeled_dataloader())).start()
 
         while True:
@@ -203,8 +204,8 @@ async def setup(request: Request):
         modality_performance = {modality: {'correct': 0, 'total': 0} for modality in modality_num_bands}
         modality_weights = {modality: 1 / len(modality_num_bands) for modality in modality_num_bands}
 
-    model = Model(modality_num_bands, modality_weights) # initializes model
-    sam2_segmenter = SAM2ImagePredictor.from_pretrained('facebook/sam2-hiera-tiny', device='cpu')
+    model = Model(modality_num_bands, modality_weights).to(DEVICE) # initializes model
+    sam2_segmenter = SAM2ImagePredictor.from_pretrained('facebook/sam2-hiera-tiny', device=str(DEVICE))
 
     return {'status': 'Setup complete'}
 
@@ -214,7 +215,7 @@ async def get_batch(request: Request):
     mode = data['mode']
 
     async def run_get_batch():
-        if mode == 'Local':
+        if mode in ['Local', 'Docker']:
             result = get_batch_patch_ids(data['active_learning_strategy'], data['unlabeled_patch_ids'], data.get('unlabeled_patch_ranks'), model, datamodule)
 
             if isinstance(result, list):
@@ -265,6 +266,7 @@ async def classify(request: Request):
 
         with torch.no_grad():
             for patch_ids, patch_dict, _ in datamodule.unlabeled_dataloader():
+                patch_dict = {modality: modality_patches.to(DEVICE) for modality, modality_patches in patch_dict.items()}
                 probabilities = torch.sigmoid(model(patch_dict))
 
                 for patch_id, probability in zip(patch_ids, probabilities):
