@@ -3,9 +3,7 @@
 # Process arguments
 set username [lindex $argv 0]
 set remote_host [lindex $argv 1]
-set password [lindex $argv 2]
-set 2fa_code [lindex $argv 3]
-set project_name [lindex $argv 4]
+set project_name [lindex $argv 2]
 
 set remote_dir "geolabel_$project_name"
 
@@ -21,11 +19,18 @@ set socket_path "/tmp/ssh_mux_${remote_host}_22_${username}"
 # -N: Do not execute a remote command (just hold the connection)
 spawn ssh -M -S $socket_path -f -N -o "StrictHostKeyChecking=no" $username@$remote_host
 
-expect "Password:"
-send "$password\r"
-
-expect "VerificationCode:"
-send "$2fa_code\r"
-
 # Wait for it to go to the background
-expect eof
+expect {
+    eof {
+        catch wait result
+        if {[lindex $result 3] == 0} {
+            exit 0
+        }
+        puts "$expect_out(buffer)"
+        exit 1
+    }
+    timeout {
+        puts "$expect_out(buffer)"
+        exit 2
+    }
+}
