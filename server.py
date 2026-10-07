@@ -19,6 +19,7 @@ import os
 import platform
 import requests
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -51,7 +52,7 @@ HOST = '127.0.0.1'
 SERVERS = {
     'backend': {
         'venv_dir': os.path.join(CACHE_DIR, 'backend_venv'),
-        'packages': ['fastapi', 'lightning', 'rasterio', 'requests', 'timm', 'uvicorn', 'huggingface_hub', 'scipy', 'matplotlib'],
+        'packages': ['fastapi', 'lightning', 'rasterio', 'requests', 'timm', 'uvicorn', 'huggingface_hub', 'scipy', 'matplotlib', 'setuptools', 'wheel'],
         'verify_imports': ['fastapi', 'lightning', 'torch', 'rasterio', 'timm', 'uvicorn', 'sam2'],
         'port': 8000,
         'app': 'backend_app:app',
@@ -496,7 +497,7 @@ def install_dependencies(server_type, progress_callback, cuda_enabled=False):
         # 3) SAM2 from GitHub
         ok, msg = _run_uv_pip_install(
             server_type,
-            ['git+https://github.com/facebookresearch/sam2.git'],
+            ['--no-build-isolation', 'git+https://github.com/facebookresearch/sam2.git'],
             progress_callback,
             progress=90,
             label='Installing SAM2...'
@@ -579,9 +580,9 @@ def create_venv_and_install(server_type, progress_callback, cuda_enabled=False):
     if not ok:
         return False, msg
 
-    progress_callback(100, f'{server_type} mode ready')
+    progress_callback(100, f'{server_type} server ready')
 
-    return True, f'{server_type} mode environment ready'
+    return True, f'{server_type} server environment ready'
 
 def remove_venv(server_type):
     if not os.path.exists(SERVERS[server_type]['venv_dir']):
@@ -619,6 +620,98 @@ def wait_until_online(server_type, timeout_s=120.0):
 
     return False, f'Timed out waiting for local server: {last_error}'
 
+def free_local_port(port):
+    """Stop whatever is listening on `port` (cross-platform)."""
+
+    pids = set()
+
+    if sys.platform == 'win32':
+        try:
+            kwargs = {}
+            if hasattr(subprocess, 'CREATE_NO_WINDOW'):
+                kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+            out = subprocess.check_output(
+                ['netstat', '-ano', '-p', 'tcp'],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                **kwargs,
+            )
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return
+
+        suffix = f':{port}'
+        for line in out.splitlines():
+            parts = line.split()
+            if (
+                len(parts) >= 5
+                and parts[0].upper() == 'TCP'
+                and parts[3].upper() == 'LISTENING'
+                and (parts[1].endswith(suffix) or parts[1].endswith(']' + suffix))
+            ):
+                pids.add(parts[-1])
+
+        for pid in pids:
+            kwargs = {}
+            if hasattr(subprocess, 'CREATE_NO_WINDOW'):
+                kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+            subprocess.run(
+                ['taskkill', '/PID', str(pid), '/F'],
+                capture_output=True,
+                **kwargs,
+            )
+    else:
+        try:
+            out = subprocess.check_output(
+                ['lsof', '-ti', f'tcp:{port}', f'-sTCP:LISTEN'],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            pids.update(p.strip() for p in out.splitlines() if p.strip())
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            try:
+                out = subprocess.check_output(
+                    ['fuser', f'{port}/tcp'],
+                    text=True,
+                    stderr=subprocess.STDOUT,
+                )
+                pids.update(p for p in out.replace(':', ' ').split() if p.isdigit())
+            except (subprocess.CalledProcessError, FileNotFoundError):
+                return
+
+        me = os.getpid()
+        targets = []
+        for pid in pids:
+            try:
+                pid_i = int(pid)
+            except ValueError:
+                continue
+            if pid_i != me:
+                targets.append(pid_i)
+        def alive(pid_i):
+            try:
+                os.kill(pid_i, 0)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+        for pid_i in targets:
+            try:
+                os.kill(pid_i, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        deadline = time.time() + 3
+        while time.time() < deadline and any(alive(p) for p in targets):
+            time.sleep(0.1)
+        for pid_i in targets:
+            if alive(pid_i):
+                try:
+                    os.kill(pid_i, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    time.sleep(0.3)
+
 def start_server(server_type, wait=True):
     """Start uvicorn for SERVERS[server_type]['app'] using the venv."""
 
@@ -631,6 +724,9 @@ def start_server(server_type, wait=True):
     # SSH tunnel binds local 8000 — stop local backend first
     if server_type == 'ssh':
         stop_server('backend')
+        free_local_port(SERVERS['backend']['port'])
+
+    free_local_port(SERVERS[server_type]['port'])
 
     ready, status_msg = get_venv_status(server_type)
 
