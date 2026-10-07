@@ -1,7 +1,0 @@
-FROM python:3.11-slim
-RUN pip install --no-cache-dir fastapi uvicorn
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu128
-WORKDIR /backend
-COPY app_remote.py app_utils.py /backend/
-EXPOSE 8000
-CMD ["uvicorn", "app_remote:app", "--host", "0.0.0.0", "--port", "8000"]
