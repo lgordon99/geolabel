@@ -74,7 +74,6 @@ class GeoLABELModel(nn.Module):
         predictions = self.decoders(self.encoders(patch_dict))
         weighted_predictions = {modality: predictions[modality] * self.modality_weights[modality] for modality in predictions}
         logits = sum(weighted_predictions.values()).squeeze(-1)
-        print(logits.shape)
 
         return logits
 
