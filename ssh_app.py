@@ -15,7 +15,11 @@ import queue
 import requests
 import select
 import shlex
+import signal
 import socket
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 
@@ -25,6 +29,7 @@ remote_session = None
 remote_login_data = None
 awaiting_remote_base_dir = False
 default_remote_base_dir = None
+job_id = None
 BACKEND_APP_PORT = 8000  # local tunnel port + remote container port
 ANSWER_TIMEOUT = 300
 
@@ -121,6 +126,14 @@ class RemoteSession:
 
     # PORT FORWARDING #
     def forward(self, local_port, dest_host, dest_port):
+        for server in self.forward_servers:
+            try:
+                server.close()
+            except OSError:
+                pass
+
+        self.forward_servers.clear()
+        free_local_port(local_port)
         server = socket.create_server(('127.0.0.1', local_port))
         self.forward_servers.append(server)
 
@@ -171,6 +184,88 @@ class RemoteSession:
 def root():
     return {'status': 'The SSH gateway is online!'}
 
+@app.on_event('shutdown')
+def close_remote_session():
+    cancel_job()
+
+    if remote_session is not None:
+        remote_session.close()
+
+def cancel_job():
+    global job_id
+
+    if job_id and remote_session is not None and remote_session.is_active():
+        remote_session.run(f'scancel {shlex.quote(str(job_id))}')
+        job_id = None
+
+def free_local_port(port):
+    """Stop whatever is listening on a `port` (cross-platform)."""
+
+    pids = set()
+
+    if sys.platform == 'win32':
+        try:
+            out = subprocess.check_output(['netstat', '-ano', '-p', 'tcp'], text=True, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return
+
+        suffix = f':{port}'
+
+        for line in out.splitlines():
+            parts = line.split()
+
+            if (len(parts) >= 5 and parts[0].upper() == 'TCP' and parts[3].upper() == 'LISTENING' and (parts[1].endswith(suffix) or parts[1].endswith(']' + suffix))):
+                pids.add(parts[-1])
+
+        for pid in pids:
+            subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        # macOS / Linux
+        try:
+            out = subprocess.check_output(['lsof', '-ti', f'tcp:{port}', f'-sTCP:LISTEN'], text=True, stderr=subprocess.DEVNULL)
+            pids.update(p.strip() for p in out.splitlines() if p.strip())
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            try:
+                # Linux fallback when lsof is missing
+                out = subprocess.check_output(['fuser', f'{port}/tcp'], text=True, stderr=subprocess.STDOUT)
+                pids.update(p for p in out.replace(':', ' ').split() if p.isdigit())
+            except (subprocess.CalledProcessError, FileNotFoundError):
+                return
+
+        me = os.getpid()
+        targets = []
+        for pid in pids:
+            try:
+                pid_i = int(pid)
+            except ValueError:
+                continue
+            if pid_i != me:
+                targets.append(pid_i)
+        def alive(pid_i):
+            try:
+                os.kill(pid_i, 0)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+        for pid_i in targets:
+            try:
+                os.kill(pid_i, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        deadline = time.time() + 3
+        while time.time() < deadline and any(alive(p) for p in targets):
+            time.sleep(0.1)
+        for pid_i in targets:
+            if alive(pid_i):
+                try:
+                    os.kill(pid_i, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    time.sleep(0.3)
+
 def coordinate_login():
     event = remote_session.next_event()
 
@@ -185,7 +280,12 @@ def ask_remote_base_dir():
     global awaiting_remote_base_dir, default_remote_base_dir
 
     saved = (remote_login_data.get('remote_base_dir') or '').strip()
-    default_remote_base_dir = saved or remote_session.run('pwd').strip()
+
+    if saved:
+        yield from remote_setup(remote_login_data)
+        return
+
+    default_remote_base_dir = remote_session.run('pwd').strip()
     awaiting_remote_base_dir = True
 
     yield json.dumps({
@@ -195,6 +295,8 @@ def ask_remote_base_dir():
     }) + '\n'
 
 def remote_setup(data):
+    global job_id
+
     base_dir = data['remote_base_dir'].strip() or default_remote_base_dir
     remote_dir = f"{base_dir}/geolabel_{data['project_name']}"
 
@@ -203,14 +305,12 @@ def remote_setup(data):
     uploads = [
         (path, f'{remote_dir}/{os.path.basename(path)}', False)
         for path in [
-            data['metadata_path'],
             data['statistics_path'],
             'backend_app.py',
             'datamodule.py',
             'dataset.py',
             'model.py',
-            'app_utils.py',
-            'run_remote_backend.sh',
+            'run_remote_backend.sh'
         ]
     ]
 
@@ -218,6 +318,15 @@ def remote_setup(data):
         uploads.append((data['patch_paths'][site], f'{remote_dir}/data/{site}/{os.path.basename(data["patch_paths"][site])}', False))
         uploads.extend((tiff, f'{remote_dir}/data/{site}/{os.path.basename(tiff)}', True) for tiff in data['tiff_paths'][site])
 
+    with open(data['metadata_path']) as f:
+        metadata = json.load(f)
+
+    remote_metadata = {site: {'tiffs': {f'{remote_dir}/data/{site}/{os.path.basename(src)}': tiff_data for src, tiff_data in site_data['tiffs'].items()}} for site, site_data in metadata.items()}
+
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as tmp:
+        json.dump(remote_metadata, tmp)
+
+    uploads.append((tmp.name, f'{remote_dir}/metadata.json', False))
     total = len(uploads)
     done = 0
 
@@ -230,32 +339,53 @@ def remote_setup(data):
             percent = int(done / total * 100)
             yield json.dumps({'step': 'Copying files to the remote server...', 'progress': percent}) + '\n'
 
-    partitions = remote_session.run(r'''sinfo -h -o "%P %G" | awk '$2 != "(null)" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) print $1}' | sort -u | paste -sd, -''').strip()
-    yield json.dumps({'step': f'GPU partitions', 'partitions': partitions}) + '\n'
+    os.remove(tmp.name)
+    partition = remote_session.run(r'''
+    PART=$(sinfo -h -o "%P %G %a %A" | awk '$2 != "(null)" && $3 == "up" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) {split($4,a,"/"); if (a[2]+0 > 0) print $1}}' | sort -u | head -n1)
+    [ -n "$PART" ] || PART=$(sinfo -h -o "%P %G" | awk '$2 != "(null)" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) print $1}' | sort -u | head -n1)
+    printf '%s' "$PART"
+    ''').strip() # gets the first idle GPU partition if there is one, otherwise gets the first partition
 
-    if not partitions:
+    if not partition:
         yield json.dumps({'error': 'No GPU partitions found'}) + '\n'
         return
 
-    yield json.dumps({'step': 'Submitting job to the remote server...'}) + '\n'
-    try:
-        sbatch_script = (
-            f'cd {shlex.quote(remote_dir)} && rm -f remote_backend.out && '
-            f'sbatch -p {shlex.quote(partitions)} run_remote_backend.sh && '
-            f'while [ ! -s remote_backend.out ]; do sleep 1; done && '
-            f'head -n 1 remote_backend.out'
-        )
-        sbatch_result = remote_session.run(sbatch_script).strip().split('\n')
-        job_id = sbatch_result[0].split()[-1]
-        compute_node = sbatch_result[1].strip()
-    except Exception as e:
-        yield json.dumps({'error': str(e)}) + '\n'
-        return
+    yield json.dumps({'step': f'Submitting job to the {partition} partition on the remote machine...', 'partition': partition}) + '\n'
+    job_id = remote_session.run(f'cd {shlex.quote(remote_dir)} && rm -f remote_backend.out && sbatch --parsable -p {shlex.quote(partition)} run_remote_backend.sh').strip().split(';')[0]
+    yield json.dumps({'step': f'Waiting for job {job_id} to start...', 'job_id': job_id}) + '\n'
+    # compute_node = remote_session.run(
+    #     f'while :; do '
+    #     f'line=$(squeue -j {shlex.quote(job_id)} -h -o "%T %N"); '
+    #     f'[ -z "$line" ] && exit 1; '
+    #     f'state=${{line%% *}}; node=${{line#* }}; '
+    #     f'if [ "$state" = RUNNING ] && [ -n "$node" ] && [ "$node" != "(null)" ]; then '
+    #     f'printf "%s" "${{node%%,*}}"; exit 0; fi; '
+    #     f'sleep 1; done'
+    # ).strip()
+    # compute_node = remote_session.run(f'cd {shlex.quote(remote_dir)} && while [ ! -s remote_backend.out ]; do sleep 1; done && head -n 1 remote_backend.out').strip()
 
-    yield json.dumps({'step': 'Opening tunnel to the compute node...'}) + '\n'
+    while True:
+        # line = remote_session.run(f'squeue -j {shlex.quote(job_id)} -h -o "%T %N"').strip()
+        # if not line:
+        #     yield json.dumps({'error': f'Job {job_id} left the queue before a compute node was known'}) + '\n'
+        #     return
+
+        # state, _, node = line.partition(' ')
+        # node = node.strip()
+        # if state == 'RUNNING' and node and node != '(null)':
+        #     compute_node = node.split(',')[0]
+        #     break
+        compute_node = remote_session.run(f'head -n 1 {shlex.quote(remote_dir)}/remote_backend.out 2>/dev/null || true').strip()
+
+        if compute_node:
+            break
+
+        yield json.dumps({'step': f'Waiting for job {job_id} to start...'}) + '\n'
+        time.sleep(1)
+
+    yield json.dumps({'step': f'Setting up the remote server on compute node {compute_node}...', 'compute_node': compute_node}) + '\n'
+
     remote_session.forward(BACKEND_APP_PORT, compute_node, BACKEND_APP_PORT)
-
-    yield json.dumps({'step': 'Setting up the remote server...'}) + '\n'
 
     while True:
         try:
@@ -263,14 +393,11 @@ def remote_setup(data):
                 break
         except Exception:
             pass
+
+        yield json.dumps({'step': f'Setting up the remote server on compute node {compute_node}...'}) + '\n'
         time.sleep(1)
 
-    yield json.dumps({
-        'status': 'SSH login successful!',
-        'job_id': job_id,
-        'compute_node': compute_node,
-        'remote_base_dir': base_dir
-    }) + '\n'
+    yield json.dumps({'status': 'SSH tunnel successful!', 'remote_base_dir': base_dir, 'remote_dir': remote_dir}) + '\n'
 
 @app.post('/ssh_login')
 async def ssh_login(request: Request):
@@ -290,7 +417,7 @@ async def ssh_login(request: Request):
         if remote_session:
             remote_session.close()
 
-        yield json.dumps({'step': 'Logging into the remote server...'}) + '\n'
+        # yield json.dumps({'step': 'Logging into the remote server...'}) + '\n'
 
         remote_session = RemoteSession(remote_login_data['username'], remote_login_data['remote_host'])
         remote_session.start()
