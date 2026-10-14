@@ -454,7 +454,16 @@ def _run_uv_pip_install(server_type, args, progress_callback, progress, label):
 
     return True, 'ok'
 
-def install_dependencies(server_type, progress_callback, cuda_enabled=False):
+def cuda_available():
+    """True if we should install the CUDA torch wheel (not macOS)."""
+    if sys.platform == 'darwin':
+        return False
+
+    response = subprocess.run(['nvidia-smi'], capture_output=True, text=True, timeout=5, **_get_subprocess_kwargs())
+
+    return response.returncode == 0
+
+def install_dependencies(server_type, progress_callback):
     if not venv_exists(server_type):
         return False, 'Virtual environment does not exist'
 
@@ -467,8 +476,7 @@ def install_dependencies(server_type, progress_callback, cuda_enabled=False):
         if not ok:
             return False, f'SSH packages install failed: {msg}'
     else:
-        # 1) PyTorch
-        if cuda_enabled and sys.platform != 'darwin':
+        if cuda_available():
             ok, msg = _run_uv_pip_install(
                 server_type,
                 ['torch', '--index-url', 'https://download.pytorch.org/whl/cu128'],
@@ -551,7 +559,7 @@ def get_venv_status(server_type):
 
     return verify_venv_packages(server_type)
 
-def create_venv_and_install(server_type, progress_callback, cuda_enabled=False):
+def create_venv_and_install(server_type, progress_callback):
     ok, msg = download_standalone_python(progress_callback)
 
     if not ok:
@@ -567,7 +575,7 @@ def create_venv_and_install(server_type, progress_callback, cuda_enabled=False):
     if not ok:
         return False, msg
 
-    ok, msg = install_dependencies(server_type, progress_callback, cuda_enabled)
+    ok, msg = install_dependencies(server_type, progress_callback)
 
     if not ok:
         return False, msg
