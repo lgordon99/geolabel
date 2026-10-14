@@ -1707,7 +1707,7 @@ class GeoLABEL:
 
                     transform = src.window_transform(window)
                     profile = src.profile.copy()
-                    profile.update(height=window.height, width=window.width, transform=transform, tiled=True, blockxsize=512, blockysize=512)
+                    profile.update(height=window.height, width=window.width, transform=transform, tiled=True, blockxsize=512, blockysize=512, driver='GTiff')
 
                     # write cropped copy, then replace original
                     tmp_path = path + '.tmp.tif'
@@ -1761,7 +1761,7 @@ class GeoLABEL:
                     start_column = int(original_window_in_output.col_off)
                     start_row = int(original_window_in_output.row_off)
                     QgsMessageLog.logMessage(f'{tiff_source.split("/")[-1]} output shape: ({src.count},{output_height},{output_width})', 'GeoLABEL', Qgis.Info)
-                    profile.update(width=output_width, height=output_height, transform=output_transform, tiled=True, blockxsize=512, blockysize=512)
+                    profile.update(width=output_width, height=output_height, transform=output_transform, tiled=True, blockxsize=512, blockysize=512, driver='GTiff')
                     tmp_path = tiff_source + '.tmp.tif'
 
                     with rasterio.open(tmp_path, 'w', **profile) as dst:
