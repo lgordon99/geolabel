@@ -1,6 +1,7 @@
 # imports
-from .local_mode import local_server
+from . import server
 from qgis.core import (
+    Qgis,
     QgsProject,
     QgsRasterLayer,
     QgsVectorLayer,
@@ -122,7 +123,7 @@ class GeoLABEL:
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
         self.signals_connected = False
         self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 20px; }' # defines the style for section headers
-        self.button_style = "QPushButton { border: none; border-radius: 4px; padding: 6px 12px; background-color: #ffccf9 } QPushButton:hover { background-color: #faa2f4; }"
+        self.button_style = "QPushButton { border: none; border-radius: 4px; padding: 6px 12px; background-color: #ffccf9 } QPushButton:hover { background-color: #faa2f4; } QPushButton:disabled { padding: 6px 12px; background-color: #ffccf9; }"
         self.dropdown_style = """
             QComboBox { 
                 border: 1px solid #ced4da; 
@@ -164,6 +165,7 @@ class GeoLABEL:
         self.interface.addPluginToMenu('&GeoLABEL', self.icon) # adds the icon to the plugin menu
 
         self._create_panel()
+        QApplication.instance().aboutToQuit.connect(self._cancel_remote_job_on_quit)
 
     def _toggle_panel(self, checked):
         self.panel.setVisible(checked)
@@ -276,7 +278,7 @@ class GeoLABEL:
         # SETUP SECTION #
         self.setup_box = QGroupBox('🛠️ Setup')
         self.setup_box.setStyleSheet(self.box_style)
-        self.setup_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
+        self.setup_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Minimum)
         self.setup_layout = QVBoxLayout(self.setup_box)
 
         ## ROI ##
@@ -431,39 +433,36 @@ class GeoLABEL:
         remote_host_layout.addWidget(self.remote_host_input)
         self.remote_host_container.setVisible(False)
 
-        self.password_container = QWidget()
-        password_layout = QHBoxLayout(self.password_container)
-        password_layout.setContentsMargins(0, 0, 0, 0)
-        self.password_input = QLineEdit()
-        self.password_input.setEchoMode(QLineEdit.Password)
-        self.password_input.textChanged.connect(self._on_password_changed)
-        password_layout.addWidget(QLabel('Password:'))
-        password_layout.addWidget(self.password_input)
-        self.password_container.setVisible(False)
-
-        self.two_fa_code_container = QWidget()
-        two_fa_code_layout = QHBoxLayout(self.two_fa_code_container)
-        two_fa_code_layout.setContentsMargins(0, 0, 0, 0)
-        self.two_fa_code_input = QLineEdit()
-        self.two_fa_code_input.setPlaceholderText('e.g. 123456')
-        self.two_fa_code_input.textChanged.connect(self._on_two_fa_code_changed)
-        two_fa_code_layout.addWidget(QLabel('2FA code:'))
-        two_fa_code_layout.addWidget(self.two_fa_code_input)
-        self.two_fa_code_container.setVisible(False)
+        self.ssh_prompt_container = QWidget()
+        ssh_prompt_layout = QHBoxLayout(self.ssh_prompt_container)
+        ssh_prompt_layout.setContentsMargins(0, 0, 0, 0)
+        self.ssh_prompt_label = QLabel('')
+        self.ssh_prompt_label.setWordWrap(True)
+        self.ssh_response_input = QLineEdit()
+        ssh_prompt_layout.addWidget(self.ssh_prompt_label)
+        ssh_prompt_layout.addWidget(self.ssh_response_input)
+        self.ssh_prompt_container.setVisible(False)
 
         self.login_button = QPushButton('Login')
         self.login_button.setStyleSheet(self.button_style)
+        self.login_button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.login_button.setFixedHeight(28)
         self.login_button.clicked.connect(self._on_login_clicked)
         self.login_button.setVisible(False)
 
         self.setup_status_label = QLabel('')
         self.setup_status_label.setVisible(False)
 
+        self.setup_progress_bar = QProgressBar()
+        self.setup_progress_bar.setRange(0, 100)
+        self.setup_progress_bar.setValue(0)
+        self.setup_progress_bar.setMinimumWidth(320)
+        self.setup_progress_bar.setVisible(False)
+
         remote_container_layout.addWidget(QLabel('Enter your SSH login credentials.'))
         remote_container_layout.addLayout(username_layout)
         remote_container_layout.addWidget(self.remote_host_container)
-        remote_container_layout.addWidget(self.password_container)
-        remote_container_layout.addWidget(self.two_fa_code_container)
+        remote_container_layout.addWidget(self.ssh_prompt_container)
         remote_container_layout.addWidget(self.login_button)
         remote_container_layout.addStretch()
 
@@ -478,6 +477,7 @@ class GeoLABEL:
         self.setup_layout.addWidget(self.patch_size_container)
         self.setup_layout.addWidget(self.active_learning_strategy_container)
         self.setup_layout.addWidget(self.mode_container)
+        self.setup_layout.addWidget(self.setup_progress_bar)
         self.setup_layout.addWidget(self.setup_status_label)
 
         self.setup_box.setVisible(False)
@@ -610,7 +610,8 @@ class GeoLABEL:
         patch_id = int(QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id'))
 
         if self.patch_labels[patch_id] == 1 and not segmentation_container_visible:
-            self._show_segmentation_container(patch_id)
+            if not self.segmentation_container.isVisible():
+                self._show_segmentation_container(patch_id)
         else:
             self._advance_to_next_patch()
 
@@ -659,9 +660,10 @@ class GeoLABEL:
         modality_performance = self.scope.variable('modality_performance')
         username = self.scope.variable('username')
         remote_host = self.scope.variable('remote_host')
+        remote_base_dir = self.scope.variable('remote_base_dir')
 
         self.metadata = json.loads(metadata) if metadata else {}
-        QgsMessageLog.logMessage(f'Metadata loaded: {self.metadata}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Metadata loaded: {self.metadata}', 'GeoLABEL', Qgis.Info)
 
         if modalities:
             self.modalities = json.loads(modalities)
@@ -721,6 +723,7 @@ class GeoLABEL:
             self.remote_host = remote_host
             self.remote_host_input.setText(remote_host)
 
+        self.remote_base_dir = remote_base_dir if remote_base_dir else None
         self.num_patches = int(num_patches) if num_patches else 0
         self.num_batches = int(num_batches) if num_batches else 0
         self.current_batch = int(current_batch) if current_batch else 0
@@ -819,7 +822,7 @@ class GeoLABEL:
                 metadata[site]['tiffs'][tiff_source] = {key: value for key, value in tiff_data.items() if key != 'layer'}
 
         QgsExpressionContextUtils.setProjectVariable(self.project, 'metadata', json.dumps(metadata))
-        QgsMessageLog.logMessage(f'Metadata saved: {metadata}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Metadata saved: {metadata}', 'GeoLABEL', Qgis.Info)
 
     # MODALITY SECTION FUNCTIONS #
 
@@ -1150,7 +1153,7 @@ class GeoLABEL:
     # SITE TABLE METHODS #
 
     def _create_site_table(self, site):
-        QgsMessageLog.logMessage(f'Creating site table for site {site}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Creating site table for site {site}', 'GeoLABEL', Qgis.Info)
 
         self.metadata[site]['site_container'] = QWidget()
         site_container_layout = QVBoxLayout(self.metadata[site]['site_container'])
@@ -1476,7 +1479,7 @@ class GeoLABEL:
                 if tiff_layer.name().endswith('_ROI_cropped'):
                     continue
 
-                QgsMessageLog.logMessage(f'Creating an ROI-cropped TIFF for {tiff_layer.name()}', 'GeoLABEL')
+                QgsMessageLog.logMessage(f'Creating an ROI-cropped TIFF for {tiff_layer.name()}', 'GeoLABEL', Qgis.Info)
                 site_folder = os.path.join(self.project_folder, site)
                 os.makedirs(site_folder, exist_ok=True)
                 cropped_tiff_name = f'{tiff_layer.name()}_ROI_cropped'
@@ -1757,7 +1760,7 @@ class GeoLABEL:
                     original_window_in_output = from_bounds(src_left, src_bottom, src_right, src_top, output_transform).round_offsets().round_lengths()
                     start_column = int(original_window_in_output.col_off)
                     start_row = int(original_window_in_output.row_off)
-                    QgsMessageLog.logMessage(f'{tiff_source.split("/")[-1]} output shape: ({src.count},{output_height},{output_width})', 'GeoLABEL')
+                    QgsMessageLog.logMessage(f'{tiff_source.split("/")[-1]} output shape: ({src.count},{output_height},{output_width})', 'GeoLABEL', Qgis.Info)
                     profile.update(width=output_width, height=output_height, transform=output_transform, tiled=True, blockxsize=512, blockysize=512)
                     tmp_path = tiff_source + '.tmp.tif'
 
@@ -1842,7 +1845,7 @@ class GeoLABEL:
                 else:
                     feature.setAttributes([corrected_patch_id, -1, None])  # [patch_id, label, prediction]
 
-            QgsMessageLog.logMessage(f'Generated {len(site_features[site])} patches for {site}', 'GeoLABEL')
+            QgsMessageLog.logMessage(f'Generated {len(site_features[site])} patches for {site}', 'GeoLABEL', Qgis.Info)
             patch_id += len(site_features[site])
 
             # Create fields
@@ -1893,7 +1896,7 @@ class GeoLABEL:
         QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_labels', json.dumps(self.patch_labels))
         self.num_batches = math.ceil(len(self.patch_ids) / 8) # batch size 8
         QgsExpressionContextUtils.setProjectVariable(self.project, 'num_batches', self.num_batches) # saves the total number of batches to the project settings to preserve state across sessions
-        QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Total patches generated across all sites: {len(self.patch_ids)}', 'GeoLABEL', Qgis.Info)
         self._populate_patch_table() # populates the patch table with the generated patches and their initial labels for the user to start labeling
         self.active_learning_strategy_container.setVisible(True)
         self.setup_status_label.setVisible(False)
@@ -1927,15 +1930,15 @@ class GeoLABEL:
 
     def _populate_patch_table(self):
         self.labeling_section.adjustSize()
-        QgsMessageLog.logMessage(f'Total patches generated across all sites: {self.num_patches}', 'GeoLABEL')
-        QgsMessageLog.logMessage(f'Number of batches to label (batch size 8): {self.num_batches}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Total patches generated across all sites: {self.num_patches}', 'GeoLABEL', Qgis.Info)
+        QgsMessageLog.logMessage(f'Number of batches to label (batch size 8): {self.num_batches}', 'GeoLABEL', Qgis.Info)
 
         self.patchify_button.setVisible(False)
-        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
         self.patch_table.blockSignals(True)  # Block signals to prevent triggering itemChanged when populating the table
         self.patch_table.setRowCount(self.num_patches)
         self.patch_id_to_fid = {} # dictionary to map patch_id to feature internal ID for easy updates later
-        QgsMessageLog.logMessage(f'Populating patch table with {self.num_patches} patches', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Populating patch table with {self.num_patches} patches', 'GeoLABEL', Qgis.Info)
 
         for site in self.metadata:
             site_patches = list(self.site_patch_layers[site].getFeatures())
@@ -1972,9 +1975,31 @@ class GeoLABEL:
 
         QgsExpressionContextUtils.setProjectVariable(self.project, 'active_learning_strategy', self.active_learning_strategy)
 
+    def _reset_labeling_ui_for_mode_switch(self):
+        self.start_labeling_button.setVisible(True)
+        self.patch_table.setVisible(False)
+        self.labeling_instructions_label.setVisible(False)
+        self.progress_label.setVisible(False)
+        self.progress_bar.setVisible(False)
+        self.classify_button.setVisible(False)
+        self.segmentation_container.setVisible(False)
+        self.advance_shortcut.setEnabled(False)
+
     def _on_mode_changed(self, text):
+        if self.mode == 'Local':
+            server.stop_server('backend')
+        elif self.mode == 'Docker':
+            self._stop_geolabel_container()
+        elif self.mode == 'Remote':
+            if getattr(self, 'job_id', None):
+                requests.post('http://localhost:9000/ssh_cancel', json={'job_id': self.job_id})
+                self.job_id = None
+
+            server.stop_server('ssh')
+
         if text != 'Select...':
             self.mode = text
+            self._reset_labeling_ui_for_mode_switch()
 
             if text == 'Remote':
                 self.remote_container.setVisible(True)
@@ -1996,64 +2021,111 @@ class GeoLABEL:
             self.remote_host_container.setVisible(True)
         else:
             self.remote_host_container.setVisible(False)
-            self.password_container.setVisible(False)
-            self.two_fa_code_container.setVisible(False)
+            self.ssh_prompt_container.setVisible(False)
 
     def _on_remote_host_changed(self, text):
         if text:
             QgsExpressionContextUtils.setProjectVariable(self.project, 'remote_host', text)
-            self.password_container.setVisible(True)
-        else:
-            self.password_container.setVisible(False)
-            self.two_fa_code_container.setVisible(False)
-
-    def _on_password_changed(self, text):
-        if text:
-            self.two_fa_code_container.setVisible(True)
-        else:
-            self.two_fa_code_container.setVisible(False)
-
-    def _on_two_fa_code_changed(self, text):
-        if text:
             self.login_button.setVisible(True)
-        else:
-            self.login_button.setVisible(False)
 
     def _on_login_clicked(self):
-        self._calculate_statistics()
-        self._start_docker_container()
+        self.login_button.setEnabled(False)
 
-        patch_paths = {site: os.path.join(self.project_folder, site, f'{site}_patches.geojson') for site in self.metadata}
-        tiff_paths = {site: list(self.metadata[site]['tiffs'].keys()) for site in self.metadata}
-        response = requests.post('http://localhost:8000/ssh_login',
-                                 json={'username': self.username_input.text(),
-                                       'remote_host': self.remote_host_input.text(),
-                                       'password': self.password_input.text(),
-                                       'two_fa_code': self.two_fa_code_input.text(),
-                                       'project_name': self.project.baseName(),
-                                       'patch_paths': patch_paths,
-                                       'tiff_paths': tiff_paths,
-                                       'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
-                                       'statistics_path': os.path.join(self.project_folder, 'statistics.json')},
-                                 stream=True)
+        if getattr(self, 'awaiting_ssh_response', False):
+            response_text = self.ssh_response_input.text()
+
+            if getattr(self, 'awaiting_remote_base_dir', False) and response_text.strip():
+                self.remote_base_dir = response_text.strip()
+                QgsExpressionContextUtils.setProjectVariable(self.project, 'remote_base_dir', self.remote_base_dir)
+
+            self.awaiting_remote_base_dir = False
+            response = requests.post('http://localhost:9000/ssh_respond', json={'response': self.ssh_response_input.text()}, stream=True)
+            self.ssh_response_input.clear()
+        else:
+            self._calculate_statistics()
+            self._start_server('ssh')
+
+            patch_paths = {site: os.path.join(self.project_folder, site, f'{site}_patches.geojson') for site in self.metadata}
+            tiff_paths = {site: list(self.metadata[site]['tiffs'].keys()) for site in self.metadata}
+            response = requests.post('http://localhost:9000/ssh_login',
+                                    json={'username': self.username_input.text(),
+                                          'remote_host': self.remote_host_input.text(),
+                                          'remote_base_dir': self.remote_base_dir,
+                                          'project_name': self.project.baseName(),
+                                          'patch_paths': patch_paths,
+                                          'tiff_paths': tiff_paths,
+                                          'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
+                                          'statistics_path': os.path.join(self.project_folder, 'statistics.json')},
+                                    stream=True)
+
+        self.awaiting_ssh_response = False
 
         for line in response.iter_lines():
             if line:
                 data = json.loads(line.decode('utf-8'))
-                QApplication.processEvents()
                 scroll_bar = self.panel.widget().verticalScrollBar()
                 scroll_bar.setValue(scroll_bar.maximum())
 
                 if 'step' in data:
-                    self.setup_status_label.setText(data['step'])
-                    self.setup_status_label.setVisible(True)
+                    self.awaiting_ssh_response = False
+                    self.ssh_prompt_container.setVisible(False)
+                    self.ssh_response_input.clear()
+                    self.login_button.setText('Login')
+
+                    if 'partition' in data:
+                        QgsMessageLog.logMessage(f'GPU partition: {data['partition']}', 'GeoLABEL', Qgis.Info)
+                    elif 'job_id' in data:
+                        self.job_id = data['job_id']
+                        QgsMessageLog.logMessage(f'Submitted job {self.job_id} on the remote machine', 'GeoLABEL', Qgis.Info)
+                    elif 'compute_node' in data:
+                        QgsMessageLog.logMessage(f'Job {self.job_id} running on the {data["compute_node"]} compute node', 'GeoLABEL', Qgis.Info)
+
+                    if 'progress' in data:
+                        percent = int(data['progress'])
+                        self.setup_progress_bar.setFormat(f"{data['step']} ({percent}%)")
+                        self.setup_progress_bar.setValue(percent)
+                        self.setup_progress_bar.setVisible(True)
+                        self.setup_status_label.setVisible(False)
+                    else:
+                        self.setup_progress_bar.setVisible(False)
+                        self.setup_status_label.setText(data['step'])
+                        self.setup_status_label.setVisible(True)
+                elif 'prompt' in data:
+                    self.awaiting_ssh_response = True
+                    self.awaiting_remote_base_dir = 'default_remote_base_dir' in data
+                    self.ssh_prompt_label.setText(data['prompt'])
+                    self.ssh_prompt_label.setWordWrap(True)
+                    self.ssh_response_input.setEchoMode(QLineEdit.Normal if data['echo'] else QLineEdit.Password)
+                    self.ssh_response_input.setText(data.get('default_remote_base_dir', ''))
+                    self.ssh_prompt_container.setVisible(True)
+                    self.ssh_response_input.setFocus()
+                    self.login_button.setText('Submit')
+                    self.login_button.setEnabled(True)
                     QApplication.processEvents()
+                    scroll = self.panel.widget()  # QScrollArea
+                    scroll.ensureWidgetVisible(self.login_button)
+                    bar = scroll.verticalScrollBar()
+                    bar.setValue(bar.maximum())
+                elif 'error' in data:
+                    self.awaiting_ssh_response = False
+                    self.ssh_prompt_container.setVisible(False)
+                    self.ssh_response_input.clear()
+                    self.login_button.setText('Login')
+                    self.login_button.setEnabled(True)
+                    self.setup_status_label.setText(data['error'])
+                    self.setup_status_label.setVisible(True)
                 elif 'status' in data:
-                    self.job_id = data['job_id']
-                    compute_node = data['compute_node']
-                    self.setup_status_label.setText(f'Job ID: {self.job_id}, compute node: {compute_node}')
+                    self.remote_base_dir = data['remote_base_dir']
+                    QgsExpressionContextUtils.setProjectVariable(self.project, 'remote_base_dir', self.remote_base_dir)
+                    self.remote_dir = data['remote_dir']
+                    self.awaiting_ssh_response = False
+                    self.ssh_prompt_container.setVisible(False)
+                    self.ssh_response_input.clear()
                     self.login_button.setVisible(False)
+                    self.setup_status_label.setVisible(False)
                     self.labeling_section.setVisible(True)
+
+                QApplication.processEvents()
 
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()
@@ -2070,11 +2142,13 @@ class GeoLABEL:
 
         if self.mode == 'Local':
             self._calculate_statistics() # calculates the statistics of the TIFFs for each site
-            self._start_local_server()
+            self._start_server('backend')
             self._run_setup()
-        if self.mode == 'Docker':
+        elif self.mode == 'Docker':
             self._calculate_statistics() # calculates the statistics of the tiffs for each site
             self._start_docker_container()
+            self._run_setup()
+        elif self.mode == 'Remote':
             self._run_setup()
 
         self.progress_label.setVisible(True)
@@ -2128,17 +2202,17 @@ class GeoLABEL:
 
                 self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist(), 'mins': mins.tolist(), 'maxs': maxs.tolist()}
 
-            QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL')
+            QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL', Qgis.Info)
             QApplication.processEvents()
             QgsExpressionContextUtils.setProjectVariable(self.project, 'statistics', json.dumps(self.statistics))
 
             with open(os.path.join(self.project_folder, 'statistics.json'), 'w') as f:
                 json.dump(self.statistics, f, indent=4)
 
-        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
 
-    def _start_local_server(self):
-        local_server.stop_local_server()
+    def _start_server(self, server_type):
+        server.stop_server(server_type)
         self._save_metadata()
 
         metadata = json.loads(QgsExpressionContextUtils.projectScope(self.project).variable('metadata'))
@@ -2146,40 +2220,50 @@ class GeoLABEL:
         with open(os.path.join(self.project_folder, 'metadata.json'), 'w') as f:
             json.dump(metadata, f, indent=4)
 
-        ready, status_msg = local_server.get_venv_status()
+        use_setup_ui = not self.labeling_section.isVisible()
+        status_label = self.setup_status_label if use_setup_ui else self.progress_label
+        progress_bar = self.setup_progress_bar if use_setup_ui else self.progress_bar
+
+        ready, status_msg = server.get_venv_status(server_type)
 
         if not ready:
-            self.progress_label.setText('Installing Local mode dependencies...')
-            self.progress_label.setVisible(True)
-            self.progress_bar.setVisible(True)
-            self.progress_bar.setValue(0)
+            if use_setup_ui:
+                status_label.setVisible(False)
+
+            progress_bar.setVisible(True)
+            progress_bar.setValue(0)
             QApplication.processEvents()
+            scroll_bar = self.panel.widget().verticalScrollBar()
+            scroll_bar.setValue(scroll_bar.maximum())
 
             def on_progress(percent, message):
-                self.progress_bar.setValue(int(percent))
-                self.progress_bar.setFormat(f'{message} (%p%)')
+                percent = int(percent)
+                progress_bar.setFormat(f'{message} ({percent}%)')
+                progress_bar.setValue(percent)
                 QApplication.processEvents()
 
-            ok, msg = local_server.create_venv_and_install(progress_callback=on_progress)
-            self.progress_bar.setVisible(False)
+            ok, msg = server.create_venv_and_install(server_type, progress_callback=on_progress)
+            progress_bar.setVisible(False)
 
             if not ok:
-                self.progress_label.setText(f'Local install failed: {msg}')
+                status_label.setText(f'{server_type} install failed: {msg}')
+                status_label.setVisible(True)
                 QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Critical)
                 return False
 
-        self.progress_label.setText('Starting Local server...')
-        self.progress_label.setVisible(True)
-        QApplication.processEvents()
-        ok, msg = local_server.start_local_server()
+        ok, msg = server.start_server(server_type)
 
         if not ok:
-            self.progress_label.setText(f'Local server failed: {msg}')
+            status_label.setText(f'{server_type} server failed: {msg}')
+            status_label.setVisible(True)
             QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Critical)
+
             return False
 
-        QgsMessageLog.logMessage(msg, 'GeoLABEL')
-        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
+        QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Info)
+
+        if not use_setup_ui:
+            self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
 
         return True
 
@@ -2204,6 +2288,27 @@ class GeoLABEL:
             time.sleep(1)
             self._check_docker_running()
 
+    def _docker_env(self):
+        env = os.environ.copy()
+        candidates = []
+        candidates.append(os.path.dirname(os.path.abspath(self.docker_path)))
+
+        if sys.platform == 'darwin':
+            candidates.append('/Applications/Docker.app/Contents/Resources/bin')
+        elif sys.platform == 'win32':
+            candidates.extend([
+                os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources\bin'),
+                os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources')
+            ])
+        else:
+            # Linux: docker usually already on PATH; Desktop / rootless extras if present
+            candidates.extend([os.path.expanduser('~/.docker/bin'), '/usr/bin'])
+
+        path = env.get('PATH', '')
+        env['PATH'] = os.pathsep.join([c for c in candidates if c and os.path.isdir(c)] + ([path] if path else []))
+
+        return env
+
     def _start_docker_container(self):
         self._stop_geolabel_container()
         self._save_metadata()
@@ -2213,24 +2318,28 @@ class GeoLABEL:
         with open(os.path.join(self.project_folder, 'metadata.json'), 'w') as f:
             json.dump(metadata, f, indent=4)
 
-        # docker_build_command = [self.docker_path, 'build', '-f', 'LocalDockerfile', '-t', 'geolabel_local', '.']
-        # result = subprocess.run(docker_build_command, capture_output=True, text=True, check=False)
-        # QgsMessageLog.logMessage(f'Docker container built with ID {result.stdout.strip()}, error: {result.stderr.strip()}', 'GeoLABEL')
+        plugin_dir = os.path.dirname(os.path.abspath(__file__))
+        docker_build_command = [self.docker_path, 'build', '-f', os.path.join(plugin_dir, 'Dockerfile'), '-t', 'geolabel', plugin_dir]
+        self.progress_label.setText('Building the Docker image...')
+        self.progress_label.setVisible(True)
+        QApplication.processEvents()
+        result = subprocess.run(docker_build_command, capture_output=True, text=True, check=False, env=self._docker_env())
+        QgsMessageLog.logMessage(f'Docker image built: {result.stderr.strip()}', 'GeoLABEL')
         volumes = set([self.project_folder])
 
         for site in self.metadata:
             for tiff_source in self.metadata[site]['tiffs']:
                 volumes.add(os.path.dirname(tiff_source))
 
-        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel_local', '-p', '8000:8000']
+        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel', '-p', '8000:8000']
 
         for volume in volumes:
             docker_run_command.extend(['-v', f'{volume}:{volume}'])
 
-        docker_run_command.append('geolabel_local')
+        docker_run_command.append('geolabel')
 
         result = subprocess.run(docker_run_command, capture_output=True, text=True, check=True)
-        QgsMessageLog.logMessage(f'Docker container started with ID {result.stdout.strip()}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Docker container started with ID {result.stdout.strip()}', 'GeoLABEL', Qgis.Info)
         online = False
 
         while not online:
@@ -2239,37 +2348,45 @@ class GeoLABEL:
 
                 if response.ok:
                     online = True
-                    QgsMessageLog.logMessage('Docker server online', 'GeoLABEL')
-                    QApplication.processEvents()
+                    self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
+                    QgsMessageLog.logMessage('Docker server online', 'GeoLABEL', Qgis.Info)
             except Exception:
+                self.progress_label.setText('Starting the Docker container...')
                 time.sleep(1)
 
+            QApplication.processEvents()
+
     def _run_setup(self):
-        if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
-            post_dict = {'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
-                         'patch_paths': {site: os.path.join(self.project_folder, site, f'{site}_patches.geojson') for site in self.metadata},
-                         'statistics': self.statistics}
+        if self.mode == 'Remote':
+            metadata_path = f'{self.remote_dir}/metadata.json'
+            patch_paths = {site: f'{self.remote_dir}/data/{site}/{site}_patches.geojson' for site in self.metadata}
+        else:
+            metadata_path = os.path.join(self.project_folder, 'metadata.json')
+            patch_paths = {site: os.path.join(self.project_folder, site, f'{site}_patches.geojson') for site in self.metadata}
 
-            if hasattr(self, 'modality_performance'):
-                post_dict['modality_performance'] = self.modality_performance
+        post_dict = {'metadata_path': metadata_path,
+                        'patch_paths': patch_paths,
+                        'statistics': self.statistics}
 
-            response = requests.post(f'http://localhost:8000/setup', json=post_dict)
+        if hasattr(self, 'modality_performance'):
+            post_dict['modality_performance'] = self.modality_performance
+
+        response = requests.post(f'http://localhost:8000/setup', json=post_dict)
 
     def _stop_geolabel_container(self):
         self._check_docker_running()
-        docker_check_container_running = [self.docker_path, 'ps', '-aq', '-f', 'name=geolabel_local'] # checks if any docker containers with 'geolabel' in their name are currently running
+        docker_check_container_running = [self.docker_path, 'ps', '-aq', '-f', 'name=geolabel'] # checks if any docker containers with 'geolabel' in their name are currently running
         result = subprocess.run(docker_check_container_running, capture_output=True, text=True, check=True)
 
         if result.stdout.strip(): # if there is any output, it means there are running containers with 'geolabel' in their name
-            QgsMessageLog.logMessage('Stopping local GeoLABEL Docker container', 'GeoLABEL')
-            docker_command = [self.docker_path, 'rm', '-f', 'geolabel_local'] 
+            QgsMessageLog.logMessage('Stopping GeoLABEL Docker container', 'GeoLABEL', Qgis.Info)
+            docker_command = [self.docker_path, 'rm', '-f', 'geolabel'] 
             subprocess.run(docker_command, capture_output=True, text=True, check=True)
 
     def _get_batch(self):
         if not self.current_batch_patch_ids:
             unlabeled_patch_ids = [pid for pid, label in self.patch_labels.items() if label == -1]
-            post_dict = {'mode': self.mode,
-                         'active_learning_strategy': self.active_learning_strategy,
+            post_dict = {'active_learning_strategy': self.active_learning_strategy,
                          'unlabeled_patch_ids': unlabeled_patch_ids,
                          'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
                          'patch_paths': {site: os.path.join(self.project_folder, site, f'{site}_patches.geojson') for site in self.metadata},
@@ -2295,8 +2412,18 @@ class GeoLABEL:
                         self.current_idx_in_batch = 0
                         QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_patch_ids', json.dumps(self.current_batch_patch_ids)) # saves the current batch of patches to the project settings to preserve state across sessions
                         QgsExpressionContextUtils.setProjectVariable(self.project, 'current_idx_in_batch', self.current_idx_in_batch) # saves the current index in batch to the project settings to preserve state across sessions
+        else:
+            self.current_idx_in_batch = next((i for i, pid in enumerate(self.current_batch_patch_ids) if self.patch_labels[pid] == -1), None)
 
-        QgsMessageLog.logMessage(f'Current batch patch IDs: {self.current_batch_patch_ids}', 'GeoLABEL')
+            if self.current_idx_in_batch is None:
+                self.current_batch_patch_ids = []
+                QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch_patch_ids', json.dumps(self.current_batch_patch_ids))
+                QgsExpressionContextUtils.setProjectVariable(self.project, 'current_idx_in_batch', 0)
+                self._get_batch() # gets a fresh batch of unlabeled patches
+
+                return
+
+        QgsMessageLog.logMessage(f'Current batch patch IDs: {self.current_batch_patch_ids}', 'GeoLABEL', Qgis.Info)
         self.progress_bar.setVisible(False)
         self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])  # Focus on the first patch in the batch
 
@@ -2316,7 +2443,7 @@ class GeoLABEL:
             return
 
         patch_id = int(self.patch_table.item(item.row(), 0).text())
-        QgsMessageLog.logMessage(f'Labeled patch ID {patch_id} as {text}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Labeled patch ID {patch_id} as {text}', 'GeoLABEL', Qgis.Info)
         label_value = int(item.text()) # converts the input text to an integer label value
         self._set_patch_row_color(item.row(), label_value)  # updates the row color based on the label value (green for detection, red for empty, default for unlabeled)
 
@@ -2326,17 +2453,18 @@ class GeoLABEL:
 
         self.patch_labels[patch_id] = label_value # updates the patch label in the dictionary
         QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_labels', json.dumps(self.patch_labels))
+        self.project.write() # saves the project to disk
         self.patch_table.blockSignals(True)
         item.setData(Qt.UserRole, label_value) # stores the last valid value in UserRole data
         self.patch_table.blockSignals(False)
-        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
         site = self._get_site_for_patch(patch_id) # retrieves the site for the patch
         fid = self.patch_id_to_fid[patch_id] # retrieves the feature ID for the patch
         self.site_patch_layers[site].startEditing() # starts editing the site GeoJSON layer
         self.site_patch_layers[site].changeAttributeValue(fid, 1, label_value)  # updates the 'label' field (index 1) of the corresponding feature in the site GeoJSON
         self.site_patch_layers[site].commitChanges()
         self.site_patch_layers[site].triggerRepaint()
-        QgsMessageLog.logMessage(f'Batch IDs: {self.current_batch_patch_ids}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Batch IDs: {self.current_batch_patch_ids}', 'GeoLABEL', Qgis.Info)
 
         if label_value == 1:
             self._show_segmentation_container(patch_id)
@@ -2368,7 +2496,7 @@ class GeoLABEL:
                 window = from_bounds(patch_extent.xMinimum(), patch_extent.yMinimum(), patch_extent.xMaximum(), patch_extent.yMaximum(), tiff.transform).intersection(Window(0, 0, tiff.width, tiff.height)).round_offsets().round_lengths()
                 patch_has_valid_domain_knowledge_modality_pixels = tiff.read(band, window=window, masked=True).count() > 0
 
-        self.segment_button.setEnabled(text != 'Select...' and (self.segmentation_prompt_point or (self.domain_knowledge_yes.isChecked() and patch_has_valid_domain_knowledge_modality_pixels)))
+        self.segment_button.setEnabled(text != 'Select...' and (self.segmentation_prompt_point is not None or (self.domain_knowledge_yes.isChecked() and patch_has_valid_domain_knowledge_modality_pixels)))
 
     def _advance_to_next_patch(self):
         self.segmentation_container.setVisible(False)
@@ -2382,8 +2510,7 @@ class GeoLABEL:
         elif self.current_batch_patch_ids:
             if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
                 response = requests.post(f'http://localhost:8000/train',
-                                         json={'mode': self.mode,
-                                               'patch_labels': self.patch_labels,
+                                         json={'patch_labels': self.patch_labels,
                                                'current_batch_patch_ids': self.current_batch_patch_ids},
                                          stream=True)
 
@@ -2394,7 +2521,7 @@ class GeoLABEL:
                         if 'modality_performance' in data:
                             self.modality_performance = data['modality_performance']
                             QgsExpressionContextUtils.setProjectVariable(self.project, 'modality_performance', json.dumps(self.modality_performance)) # saves the modality performance to the project settings to preserve state across sessions
-                            QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL')
+                            QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL', Qgis.Info)
                             self.progress_bar.setFormat('Training model: %p%')
                             self.progress_bar.setVisible(True)
                             QApplication.processEvents()
@@ -2404,13 +2531,13 @@ class GeoLABEL:
                             self.progress_bar.setValue(round(progress / total * 100))
                             QApplication.processEvents()
                         elif 'status' in data:
-                            QgsMessageLog.logMessage(data['status'], 'GeoLABEL')
+                            QgsMessageLog.logMessage(data['status'], 'GeoLABEL', Qgis.Info)
 
             self.current_batch += 1
             QgsExpressionContextUtils.setProjectVariable(self.project, 'current_batch', self.current_batch) # saves the current batch number to the project settings to preserve state across sessions
             self.current_idx_in_batch = 0
             self.current_batch_patch_ids = []
-            self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
+            self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
 
             if self.current_batch < self.num_batches:
                 self._get_batch()  # load the next batch of patches to label
@@ -2442,7 +2569,7 @@ class GeoLABEL:
     #     self.patch_table.scrollToItem(self.patch_table.item(patch_id, 0))
 
     def _focus_patch(self, patch_id):
-        QgsMessageLog.logMessage(f'Focusing on patch ID: {patch_id}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Focusing on patch ID: {patch_id}', 'GeoLABEL', Qgis.Info)
         previous_focused_patch_id = QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id')
 
         if previous_focused_patch_id is not None and int(previous_focused_patch_id) != patch_id:
@@ -2483,7 +2610,7 @@ class GeoLABEL:
         self.segmentation_prompt_tool = _SegmentationPromptTool(canvas, self._on_segmentation_prompt_clicked)
         canvas.setMapTool(self.segmentation_prompt_tool)
         self.segment_button.setEnabled(False)
-        QgsMessageLog.logMessage('Click the object on the map to set the SAM prompt', 'GeoLABEL')
+        QgsMessageLog.logMessage('Click the object on the map to set the SAM prompt', 'GeoLABEL', Qgis.Info)
 
     def _deactivate_segmentation_prompt_tool(self):
         canvas = self.interface.mapCanvas()
@@ -2495,7 +2622,7 @@ class GeoLABEL:
         self.segmentation_prompt_point = map_point
         modality = self.segmentation_modality_dropdown.currentText()
         self.segment_button.setEnabled(modality != 'Select...')
-        QgsMessageLog.logMessage(f'Segmentation prompt set at ({map_point.x():.2f}, {map_point.y():.2f})', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Segmentation prompt set at ({map_point.x():.2f}, {map_point.y():.2f})', 'GeoLABEL', Qgis.Info)
 
     def _rgb_to_base64_png(self, rgb):
         rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
@@ -2521,7 +2648,7 @@ class GeoLABEL:
         painter.drawLine(x, y - r - 2, x, y + r + 2)
         painter.end()
         qimg.save(out_path, 'PNG')
-        QgsMessageLog.logMessage(f'SAM debug PNG saved: {out_path} (point col={x}, row={y})', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'SAM debug PNG saved: {out_path} (point col={x}, row={y})', 'GeoLABEL', Qgis.Info)
 
     def _create_segmentation_layer(self, site, features):
         """Write segmentations GeoJSON from a memory layer that already has features."""
@@ -2548,7 +2675,7 @@ class GeoLABEL:
             mem, segmentation_geojson_path, QgsCoordinateTransformContext(), opts
         )
         if err[0] != QgsVectorFileWriter.NoError:
-            QgsMessageLog.logMessage(f'Segmentation write failed: {err}', 'GeoLABEL')
+            QgsMessageLog.logMessage(f'Segmentation write failed: {err}', 'GeoLABEL', Qgis.Info)
             return
 
         group = self.root.findGroup(site)
@@ -2621,7 +2748,7 @@ class GeoLABEL:
 
         row, col = rasterio.transform.rowcol(transform, self.segmentation_prompt_point.x(), self.segmentation_prompt_point.y())
         point = [float(col), float(row)]
-        QgsMessageLog.logMessage(f'Point: {point}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Point: {point}', 'GeoLABEL', Qgis.Info)
         # debug_path = os.path.join(self.project_folder, site, f'sam_debug_patch{self.current_segmentation_patch_id}.png')
         # self._save_sam_debug_png(rgb, col, row, debug_path)
         response = requests.post('http://localhost:8000/segment',
@@ -2639,7 +2766,7 @@ class GeoLABEL:
         geom = QgsGeometry.fromPolygonXY(rings).simplify(max(abs(transform.a), abs(transform.e)))
         QgsMessageLog.logMessage(
     f'geom empty={geom.isEmpty()} valid={geom.isGeosValid()} '
-            f'wkb={geom.wkbType()} bbox={geom.boundingBox().toString()}', 'GeoLABEL')
+            f'wkb={geom.wkbType()} bbox={geom.boundingBox().toString()}', 'GeoLABEL', Qgis.Info)
         modality = self.segmentation_modality_dropdown.currentText()
 
         fields = QgsFields()
@@ -2648,8 +2775,11 @@ class GeoLABEL:
         fields.append(QgsField('score', QMetaType.Type.Double))
         features = []
         old_layer = self.site_segmentation_layers.get(site)
+
         if old_layer is not None and old_layer.isValid():
             for old in old_layer.getFeatures():
+                if old['patch_id'] == self.current_segmentation_patch_id:
+                    continue  # drop previous segmentation(s) for this patch
                 f = QgsFeature(fields)
                 f.setGeometry(old.geometry())
                 f.setAttributes([old['patch_id'], old['modality'], old['score']])
@@ -2662,7 +2792,7 @@ class GeoLABEL:
         QgsMessageLog.logMessage(
             f'Segmented object in patch {self.current_segmentation_patch_id} ({modality}), score={score:.3f}',
             'GeoLABEL',
-        )
+            Qgis.Info)
 
     def _create_patch_renderer(self):
         def _outline_symbol(color, level):
@@ -2719,7 +2849,7 @@ class GeoLABEL:
         return renderer
 
     def _remove_highlight(self, patch_id):
-        QgsMessageLog.logMessage(f'Removing highlight from patch ID: {patch_id}', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Removing highlight from patch ID: {patch_id}', 'GeoLABEL', Qgis.Info)
         self._set_patch_row_color(patch_id, int(self.patch_table.item(patch_id, 1).text()))
 
         QgsExpressionContextUtils.removeProjectVariable(self.project, 'focused_patch_id') # removes the focused patch variable to reset the state before focusing on a new patch
@@ -2727,7 +2857,7 @@ class GeoLABEL:
 
     def _classify_all_patches(self):
         self.classify_button.setEnabled(False)
-        response = requests.post('http://localhost:8000/classify', json={'mode': self.mode, 'patch_labels': self.patch_labels, 'current_batch_patch_ids': self.current_batch_patch_ids}, stream=True)
+        response = requests.post('http://localhost:8000/classify', json={'patch_labels': self.patch_labels, 'current_batch_patch_ids': self.current_batch_patch_ids}, stream=True)
 
         for line in response.iter_lines():
             if line:
@@ -2736,7 +2866,7 @@ class GeoLABEL:
                 if 'modality_performance' in data:
                     self.modality_performance = data['modality_performance']
                     QgsExpressionContextUtils.setProjectVariable(self.project, 'modality_performance', json.dumps(self.modality_performance)) # saves the modality performance to the project settings to preserve state across sessions
-                    QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL')
+                    QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL', Qgis.Info)
                     self.progress_bar.setFormat('Training model: %p%')
                     self.progress_bar.setVisible(True)
                     QApplication.processEvents()
@@ -2746,7 +2876,7 @@ class GeoLABEL:
                     self.progress_bar.setValue(round(progress / total * 100))
                     QApplication.processEvents()
                 elif 'status' in data:
-                    QgsMessageLog.logMessage(data['status'], 'GeoLABEL')
+                    QgsMessageLog.logMessage(data['status'], 'GeoLABEL', Qgis.Info)
                 elif 'progress' in data:
                     self.progress_bar.setFormat('Classifying: %p%')
                     self.progress_bar.setValue(data['progress'])
@@ -2779,7 +2909,26 @@ class GeoLABEL:
 
         self.progress_bar.setVisible(False)
         self.classify_button.setEnabled(True)
-        QgsMessageLog.logMessage(f'Wrote predictions for {len(predictions)} unlabeled patches', 'GeoLABEL')
+        QgsMessageLog.logMessage(f'Wrote predictions for {len(predictions)} unlabeled patches', 'GeoLABEL', Qgis.Info)
+
+    def _cancel_remote_job_on_quit(self):
+        try:
+            if getattr(self, 'job_id', None):
+                result = requests.post(
+                    'http://localhost:9000/ssh_cancel',
+                    json={'job_id': self.job_id},
+                    timeout=10,
+                ).json()
+                QgsMessageLog.logMessage(f'Quit cancel job {self.job_id}: {result}', 'GeoLABEL', Qgis.Info)
+                self.job_id = None
+        except Exception as e:
+            QgsMessageLog.logMessage(f'Quit cancel failed: {e}', 'GeoLABEL', Qgis.Warning)
+        finally:
+            try:
+                server.stop_server('backend')
+                server.stop_server('ssh')
+            except Exception:
+                pass
 
     def unload(self): # called when the plugin is disabled, reloaded, or uninstalled
         self.is_unloaded = True
@@ -2790,6 +2939,8 @@ class GeoLABEL:
             self.project.cleared.disconnect(self._on_project_cleared)
 
         self._on_plugin_reloaded()
+
+        QApplication.instance().aboutToQuit.disconnect(self._cancel_remote_job_on_quit)
 
         # tree_model = self.interface.layerTreeView().layerTreeModel()
         # tree_model.dataChanged.disconnect(self._on_tree_data_changed)
@@ -2806,6 +2957,7 @@ class GeoLABEL:
             self.icon = None
 
     def _on_plugin_reloaded(self):
+        was_open_project = self.is_open_project
         self.is_open_project = False
 
         if not sip.isdeleted(self.project_label):
@@ -2825,22 +2977,40 @@ class GeoLABEL:
         if hasattr(self, 'metadata') and self.metadata:
             self._save_metadata()
 
-        if hasattr(self, 'job_id') and self.job_id:
-            scancel_command = [self.docker_path, 'exec', 'geolabel_local', 'ssh', '-S', f'/tmp/ssh_mux_{self.remote_host}_22_{self.username}', f'{self.username}@{self.remote_host}', f'scancel {self.job_id}']
-            result = subprocess.run(scancel_command, capture_output=True, text=True)
+        # if hasattr(self, 'job_id') and self.job_id:
+        #     # scancel_command = [self.docker_path, 'exec', 'geolabel_local', 'ssh', '-S', f'/tmp/ssh_mux_{self.remote_host}_22_{self.username}', f'{self.username}@{self.remote_host}', f'scancel {self.job_id}']
+        #     # result = subprocess.run(scancel_command, capture_output=True, text=True)
+        #     response = requests.post('http://localhost:9000/ssh_cancel', json={'job_id': self.job_id})
 
-            if result.returncode == 0:
-                QgsMessageLog.logMessage(f'Job {self.job_id} canceled', 'GeoLABEL')
-            else:
-                QgsMessageLog.logMessage(f'Output: {result.stdout}\nError: {result.stderr}', 'GeoLABEL')
+        #     # if result.returncode == 0:
+        #     #     QgsMessageLog.logMessage(f'Job {self.job_id} canceled', 'GeoLABEL', Qgis.Info)
+        #     # else:
+        #     #     QgsMessageLog.logMessage(f'Output: {result.stdout}\nError: {result.stderr}', 'GeoLABEL', Qgis.Info)
 
-            self.job_id = None
+        #     self.job_id = None
 
-        local_server.stop_local_server()
-        self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
+        # server.stop_server('backend')
+        # server.stop_server('ssh')
+
+        try:
+            if getattr(self, 'job_id', None):
+                result = requests.post(
+                    'http://localhost:9000/ssh_cancel',
+                    json={'job_id': self.job_id},
+                    timeout=10,
+                ).json()
+                QgsMessageLog.logMessage(f'Cancel job {self.job_id}: {result}', 'GeoLABEL', Qgis.Info)
+                self.job_id = None
+        except Exception as e:
+            QgsMessageLog.logMessage(f'Could not cancel job: {e}', 'GeoLABEL', Qgis.Warning)
+        finally:
+            server.stop_server('backend')
+            server.stop_server('ssh')
+
+        if was_open_project and self.mode in ['Docker', 'Remote']:
+            self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
 
         focused_patch_id = QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id')
-        QgsMessageLog.logMessage(f'Focused patch ID: {focused_patch_id}', 'GeoLABEL')
 
         if focused_patch_id:
             self._remove_highlight(int(focused_patch_id))
