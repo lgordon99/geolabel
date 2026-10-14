@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Case Study — GeoLABEL</title>
+  <meta name="description" content="Case study framing for GeoLABEL multimodal active learning on co-registered remote sensing imagery.">
+  <link rel="icon" href="assets/img/logo.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css?v=22">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-bg" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="nav-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/img/logo.png" width="256" height="256" alt="">
+        <span class="brand-name">GeoLABEL</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-panel" aria-label="Open menu">Menu</button>
+      <div class="nav-panel" id="nav-panel">
+        <ul class="nav-links">
+          <li><a href="setup.html">Setup</a></li>
+          <li><a href="overview.html">System Overview</a></li>
+          <li><a href="workflow.html">Workflow</a></li>
+          <li><a href="api.html">API</a></li>
+          <li><a href="case-study.html" aria-current="page">Case Study</a></li>
+        </ul>
+        <a class="nav-github" href="https://github.com/lgordon99/geolabel" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="page">
+    <div class="wrap">
+      <header class="page-hero">
+        <h1>Case Study</h1>
+        <p class="page-subhead">Guiding labels where modalities disagree.</p>
+        <p>This page outlines a representative multimodal labeling scenario for GeoLABEL. Swap in your study area, sensors, and measured curves when publishing results.</p>
+      </header>
+
+      <section class="section">
+        <h2>Setting</h2>
+        <p class="lede">Consider a site with co-registered optical and complementary modalities (for example SAR or elevation) covering a shared ROI. The target is a binary presence label at patch level—flood extent, target land cover, or similar—where exhaustive labeling is impractical.</p>
+        <p>Analysts organize layers into a GeoLABEL site, assign modalities and bands, crop to the ROI, and patchify. Early batches can use Heuristic ranking on a physically meaningful channel; later rounds shift to Uncertainty or MultimodAL once a model exists.</p>
+
+        <figure class="figure">
+          <div class="figure-canvas" role="img" aria-label="Stylized multimodal patch grid with selected labeled tiles">
+            <span>patch grid · selected labels</span>
+          </div>
+          <figcaption>Figure concept: a patch grid over multimodal imagery, with a sparse set of actively selected tiles labeled in context—mirroring the GeoLABEL logo’s selected cells.</figcaption>
+        </figure>
+      </section>
+
+      <section class="section">
+        <h2>Protocol</h2>
+        <ol>
+          <li>Hold out a fixed test set of patches for evaluation; never show them to the active learner.</li>
+          <li>Compare strategies under a fixed labeling budget (same number of patches labeled per round).</li>
+          <li>Train the multimodal model after each labeled batch; record test AUC / F1 and the fraction of positive patches discovered.</li>
+          <li>Optionally use SAM2 prompts for boundary-sensitive classes when patch-level labels alone are insufficient.</li>
+        </ol>
+      </section>
+
+      <section class="section">
+        <h2>What to report</h2>
+        <p>Replace the illustrative rows below with your measured values. The table shape matches a standard active-learning comparison.</p>
+        <table class="result-table">
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>Labels used</th>
+              <th>Test metric</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Random</td>
+              <td>—</td>
+              <td>—</td>
+            </tr>
+            <tr>
+              <td>Heuristic</td>
+              <td>—</td>
+              <td>—</td>
+            </tr>
+            <tr>
+              <td>Uncertainty</td>
+              <td>—</td>
+              <td>—</td>
+            </tr>
+            <tr>
+              <td>MultimodAL</td>
+              <td>—</td>
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="callout">
+          <p>Tip: drop learning curves or confusion maps into <code>docs/assets/img/</code> and link them from this section when your case study numbers are ready.</p>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Takeaway</h2>
+        <p>GeoLABEL’s value in a case study is not only a higher metric at a fixed budget—it is keeping multimodal context, labeling UI, and HPC compute in one loop so experimental comparisons stay faithful to how analysts actually annotate maps.</p>
+        <p style="margin-top:1.5rem">
+          <a class="btn btn-solid" href="https://github.com/lgordon99/geolabel" rel="noopener">Get the code on GitHub →</a>
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <div class="footer-brand">
+          <img src="assets/img/logo.png" width="256" height="256" alt="">
+          <strong>GeoLABEL</strong>
+        </div>
+        <p>QGIS plugin for active learning on multimodal remote sensing. Author: Lucia Gordon.</p>
+      </div>
+      <div>
+        <p style="margin-bottom:0.5rem"><strong>Cite</strong></p>
+        <p class="cite">Gordon, L. GeoLABEL: Multimodal Active Learning for Annotating Remote Sensing Imagery in QGIS. <a href="https://github.com/lgordon99/geolabel">github.com/lgordon99/geolabel</a></p>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/js/main.js?v=3"></script>
+</body>
+</html>

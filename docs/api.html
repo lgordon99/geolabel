@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API — GeoLABEL</title>
+  <meta name="description" content="HTTP API reference for the GeoLABEL backend app (port 8000) and SSH gateway (port 9000).">
+  <link rel="icon" href="assets/img/logo.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css?v=77">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-bg" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="nav-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/img/logo.png" width="256" height="256" alt="">
+        <span class="brand-name">GeoLABEL</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-panel" aria-label="Open menu">Menu</button>
+      <div class="nav-panel" id="nav-panel">
+        <ul class="nav-links">
+          <li><a href="setup.html">Setup</a></li>
+          <li><a href="overview.html">System Overview</a></li>
+          <li><a href="workflow.html">Workflow</a></li>
+          <li><a href="api.html" aria-current="page">API</a></li>
+          <li><a href="case-study.html">Case Study</a></li>
+        </ul>
+        <a class="nav-github" href="https://github.com/lgordon99/geolabel" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="page page-api">
+    <div class="wrap">
+      <header class="page-hero page-hero-full">
+        <h1>API</h1>
+        <p class="page-subhead">HTTP endpoints for the backend app and SSH gateway.</p>
+        <p>The QGIS plugin talks to the <strong>backend app</strong> at <code>http://localhost:8000</code> in every mode. In Remote mode it also uses the local <strong>SSH gateway</strong> at <code>http://localhost:9000</code> to log in, stage files, submit a Slurm job, and tunnel the node port.</p>
+      </header>
+
+      <section class="section">
+        <h2>Base URLs</h2>
+        <ul class="api-bases">
+          <li><span class="pill">Backend</span> <code>http://localhost:8000</code> — <code>backend_app.py</code> (Local, Docker <code>container:8000</code>, or Remote <code>node:8000</code> via tunnel)</li>
+          <li><span class="pill accent">Gateway</span> <code>http://localhost:9000</code> — <code>ssh_app.py</code> (Remote mode only)</li>
+        </ul>
+      </section>
+
+      <section class="section">
+        <h2>Backend app</h2>
+        <p class="section-lede">Implemented in <code>backend_app.py</code>.</p>
+
+        <article class="endpoint" id="backend-root">
+          <header class="endpoint-head">
+            <span class="method method-get">GET</span>
+            <code class="endpoint-path">/</code>
+          </header>
+          <p>Health check. Used to wait until the backend is ready.</p>
+          <h4>Response</h4>
+          <pre class="code-block"><code>{
+  "status": "The backend is online!"
+}</code></pre>
+        </article>
+
+        <article class="endpoint" id="setup">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/setup</code>
+          </header>
+          <p>Loads the project datamodule, initializes the multimodal model, and loads SAM2 (<code>facebook/sam2-hiera-tiny</code>) for segmentation. Modality weights start equal unless prior <code>modality_performance</code> is provided.</p>
+          <h4>Request body</h4>
+          <pre class="code-block"><code>{
+  "metadata_path": "/path/to/metadata.json",
+  "patch_paths": {
+    "site_a": "/path/to/site_a_patches.geojson"
+  },
+  "statistics": { },
+  "modality_performance": {
+    "rgb": { "correct": 0, "total": 0 }
+  }
+}</code></pre>
+          <dl class="api-fields">
+            <dt><code>metadata_path</code></dt>
+            <dd>Path to project metadata JSON (sites, TIFFs, selected bands).</dd>
+            <dt><code>patch_paths</code></dt>
+            <dd>Map of site name → GeoJSON path for that site’s patches.</dd>
+            <dt><code>statistics</code></dt>
+            <dd>Per-modality normalization stats used by the datamodule.</dd>
+            <dt><code>modality_performance</code> <span class="optional">optional</span></dt>
+            <dd>Prior <code>{correct, total}</code> counts per modality. If omitted, all modalities start with equal weights.</dd>
+          </dl>
+          <h4>Response</h4>
+          <pre class="code-block"><code>{
+  "status": "Setup complete"
+}</code></pre>
+        </article>
+
+        <article class="endpoint" id="get-batch">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/get_batch</code>
+            <span class="stream-tag">NDJSON stream</span>
+          </header>
+          <p>Selects the next batch of unlabeled patch IDs (up to 8) for the chosen active-learning strategy.</p>
+          <h4>Request body</h4>
+          <pre class="code-block"><code>{
+  "active_learning_strategy": "Uncertainty",
+  "unlabeled_patch_ids": [12, 45, 88, 91, 104, 117, 130, 142, 155, 168],
+  "unlabeled_patch_ranks": [0.1, 0.4, 0.2, 0.5, 0.3, 0.6, 0.15, 0.7, 0.25, 0.8]
+}</code></pre>
+          <dl class="api-fields">
+            <dt><code>active_learning_strategy</code></dt>
+            <dd><code>Random</code>, <code>Heuristic</code>, <code>Uncertainty</code>, <code>Certainty</code>, or <code>MultimodAL</code>.</dd>
+            <dt><code>unlabeled_patch_ids</code></dt>
+            <dd>Patch IDs still unlabeled (<code>-1</code> in the plugin).</dd>
+            <dt><code>unlabeled_patch_ranks</code> <span class="optional">optional</span></dt>
+            <dd>Required for <code>Heuristic</code> and <code>MultimodAL</code>: rank per unlabeled ID (lower = higher priority).</dd>
+          </dl>
+          <h4>Stream events</h4>
+          <ul>
+            <li><code>Random</code> / <code>Heuristic</code>: a single line <code>{"batch_patch_ids": [...]}</code>.</li>
+            <li><code>Uncertainty</code> / <code>Certainty</code> / <code>MultimodAL</code>: progress lines <code>{"progress": 0–100}</code>, then <code>{"batch_patch_ids": [...]}</code>.</li>
+          </ul>
+        </article>
+
+        <article class="endpoint" id="train">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/train</code>
+            <span class="stream-tag">NDJSON stream</span>
+          </header>
+          <p>Updates labels in the datamodule, refreshes modality weights from the just-labeled batch, retrains the model (10 epochs), and streams training progress. Used after a batch when the strategy needs a fitted model (<code>Uncertainty</code>, <code>Certainty</code>, <code>MultimodAL</code>).</p>
+          <h4>Request body</h4>
+          <pre class="code-block"><code>{
+  "patch_labels": { "12": 1, "45": 0, "88": 1, "91": 0, "104": 1, "117": 0, "130": 1, "142": 0, "155": -1, "168": -1 },
+  "current_batch_patch_ids": [12, 45, 88, 91, 104, 117, 130, 142]
+}</code></pre>
+          <dl class="api-fields">
+            <dt><code>patch_labels</code></dt>
+            <dd>Full map of every patch ID (string keys) → label (<code>1</code> / <code>0</code> / <code>-1</code> unlabeled).</dd>
+            <dt><code>current_batch_patch_ids</code></dt>
+            <dd>IDs in the batch just finished. The plugin only calls <code>/train</code> after every ID in this list is labeled (<code>0</code> or <code>1</code>); those IDs update modality performance.</dd>
+          </dl>
+          <h4>Stream events</h4>
+          <ul>
+            <li><code>{"modality_performance": {...}, "modality_weights": {...}}</code> — first event after weight update</li>
+            <li><code>{"epoch", "batch", "num_epochs", "num_batches"}</code> — per training step</li>
+            <li><code>{"status": "Model trained"}</code> — final event</li>
+          </ul>
+        </article>
+
+        <article class="endpoint" id="classify">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/classify</code>
+            <span class="stream-tag">NDJSON stream</span>
+          </header>
+          <p>Runs the same train pipeline as <code>/train</code>, then scores every remaining unlabeled patch with sigmoid probabilities.</p>
+          <h4>Request body</h4>
+          <p>Same shape as <code>/train</code>:</p>
+          <pre class="code-block"><code>{
+  "patch_labels": { "12": 1, "45": 0, "88": 1, "91": 0, "104": 1, "117": 0, "130": 1, "142": 0 },
+  "current_batch_patch_ids": [12, 45, 88, 91, 104, 117, 130, 142]
+}</code></pre>
+          <h4>Stream events</h4>
+          <ul>
+            <li>All <code>/train</code> events, then</li>
+            <li><code>{"progress": 0–100}</code> while scoring unlabeled patches,</li>
+            <li><code>{"predictions": { "&lt;patch_id&gt;": 0.0–1.0, ... }}</code> — final event</li>
+          </ul>
+        </article>
+
+        <article class="endpoint" id="segment">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/segment</code>
+          </header>
+          <p>Runs SAM2 point-prompt segmentation on an image crop. The plugin sends the patch plus a one–<code>patch_size</code> margin on each side for context. Single-band images are colorized with the turbo colormap before prediction. Returns the connected component that contains the prompt point, with interior holes filled, as a GeoJSON-style polygon in pixel coordinates.</p>
+          <h4>Request body</h4>
+          <pre class="code-block"><code>{
+  "image": "&lt;base64-encoded image bytes&gt;",
+  "point": [col, row]
+}</code></pre>
+          <dl class="api-fields">
+            <dt><code>image</code></dt>
+            <dd>Base64 of a PNG/JPEG (or similar) padded patch crop (patch extent expanded by <code>patch_size</code> on each side)</dd>
+            <dt><code>point</code></dt>
+            <dd>Prompt in image pixel coordinates <code>[x, y]</code> = <code>[column, row]</code></dd>
+          </dl>
+          <h4>Response</h4>
+          <pre class="code-block"><code>{
+  "polygon": {
+    "type": "Polygon",
+    "coordinates": [[[x, y], ...]]
+  },
+  "score": 0.92
+}</code></pre>
+        </article>
+      </section>
+
+      <section class="section">
+        <h2>SSH gateway</h2>
+        <p class="section-lede">Implemented in <code>ssh_app.py</code> (<code>uvicorn ssh_app:app --host 127.0.0.1 --port 9000</code>). Used only in Remote mode to authenticate, upload the project, submit <code>run_remote_backend.sh</code> via <code>sbatch</code>, and forward <code>localhost:8000</code> to the compute node.</p>
+
+        <article class="endpoint" id="gateway-root">
+          <header class="endpoint-head">
+            <span class="method method-get">GET</span>
+            <code class="endpoint-path">/</code>
+          </header>
+          <p>Health check for the gateway process.</p>
+          <h4>Response</h4>
+          <pre class="code-block"><code>{
+  "status": "The SSH gateway is online!"
+}</code></pre>
+        </article>
+
+        <article class="endpoint" id="ssh-login">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/ssh_login</code>
+            <span class="stream-tag">NDJSON stream</span>
+          </header>
+          <p>Starts (or reuses) an SSH session to the cluster login node. Streams authentication prompts, then performs remote setup: uploads files, picks a GPU partition, submits the job, waits for the compute node, sets up the virtual environment, and opens the tunnel.</p>
+          <h4>Request body</h4>
+          <pre class="code-block"><code>{
+  "username": "jdoe",
+  "remote_host": "login.example.edu",
+  "remote_base_dir": "",
+  "project_name": "MyProject",
+  "patch_paths": { "site_a": "/local/path/site_a_patches.geojson" },
+  "tiff_paths": { "site_a": ["/local/path/rgb.tif"] },
+  "metadata_path": "/local/path/metadata.json",
+  "statistics_path": "/local/path/statistics.json"
+}</code></pre>
+          <dl class="api-fields">
+            <dt><code>username</code> / <code>remote_host</code></dt>
+            <dd>SSH credentials target (password/OTP collected via later prompts).</dd>
+            <dt><code>remote_base_dir</code></dt>
+            <dd>Parent directory on the cluster for <code>geolabel_&lt;project_name&gt;</code>. Empty triggers a prompt (default: remote <code>pwd</code>).</dd>
+            <dt><code>project_name</code></dt>
+            <dd>Used in the remote folder name.</dd>
+            <dt><code>patch_paths</code> / <code>tiff_paths</code></dt>
+            <dd>Local paths to upload per site.</dd>
+            <dt><code>metadata_path</code> / <code>statistics_path</code></dt>
+            <dd>Local metadata and statistics files; metadata TIFF keys are rewritten to remote paths before upload.</dd>
+          </dl>
+          <h4>Stream events</h4>
+          <ul>
+            <li><code>{"prompt", "echo"}</code> — interactive SSH authentication prompt (password, Duo, etc.)</li>
+            <li><code>{"prompt", "echo", "default_remote_base_dir"}</code> — ask for base directory</li>
+            <li><code>{"step", "progress?"}</code> — upload / submit / wait status; may include <code>partition</code>, <code>job_id</code>, or <code>compute_node</code></li>
+            <li><code>{"status": "SSH tunnel successful!", "remote_base_dir", "remote_dir"}</code> — done; backend is reachable on <code>localhost:8000</code></li>
+            <li><code>{"error": "..."}</code> — failure (e.g. no GPU partition)</li>
+          </ul>
+        </article>
+
+        <article class="endpoint" id="ssh-respond">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/ssh_respond</code>
+            <span class="stream-tag">NDJSON stream</span>
+          </header>
+          <p>Answers the current SSH authentication prompt or the remote base-directory prompt, then continues the same stream sequence as <code>/ssh_login</code></p>
+          <h4>Request body</h4>
+          <pre class="code-block"><code>{
+  "response": "user-typed-value"
+}</code></pre>
+          <h4>Stream events</h4>
+          <p>Same event types as <code>/ssh_login</code>. If there is no active session: <code>{"error": "No pending SSH login. Click Login again."}</code>.</p>
+        </article>
+
+        <article class="endpoint" id="ssh-cancel">
+          <header class="endpoint-head">
+            <span class="method method-post">POST</span>
+            <code class="endpoint-path">/ssh_cancel</code>
+          </header>
+          <p>Cancels a submitted Slurm job (optional) and closes the SSH session / tunnel.</p>
+          <h4>Request body</h4>
+          <pre class="code-block"><code>{
+  "job_id": "123456"
+}</code></pre>
+          <dl class="api-fields">
+            <dt><code>job_id</code> <span class="optional">optional</span></dt>
+            <dd>If present and the session is active, runs <code>scancel</code> for that job before disconnecting.</dd>
+          </dl>
+          <h4>Response</h4>
+          <pre class="code-block"><code>{
+  "status": "ok"
+}</code></pre>
+        </article>
+      </section>
+
+      <section class="section">
+        <h2>Typical call order</h2>
+        <div class="call-order">
+          <article class="call-order-card">
+            <h3>Backend sequence</h3>
+            <p>Used in every mode to interact with the backend at <code>localhost:8000</code>:</p>
+            <div class="api-seq" role="img" aria-label="GET slash until backend is ready, then POST setup, then a loop of POST get_batch, label in QGIS, optional POST segment, and POST train for Uncertainty, Certainty, and MultimodAL, then optional POST classify.">
+              <div class="api-seq-step">
+                <span class="api-seq-method api-seq-get">GET</span>
+                <code class="api-seq-path">/</code>
+                <span class="api-seq-note">until backend is ready</span>
+              </div>
+              <div class="api-seq-arrow" aria-hidden="true"></div>
+              <div class="api-seq-step">
+                <span class="api-seq-method api-seq-post">POST</span>
+                <code class="api-seq-path">/setup</code>
+              </div>
+              <div class="api-seq-arrow" aria-hidden="true"></div>
+              <div class="api-seq-loop">
+                <span class="api-seq-loop-label">Active learning loop</span>
+                <div class="api-seq-ring">
+                  <svg class="api-seq-ring-path" viewBox="0 0 360 360" aria-hidden="true">
+                    <defs>
+                      <marker id="api-seq-arrowhead" markerWidth="9" markerHeight="9" refX="9" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+                        <path d="M0,0 L9,4.5 L0,9 Z" fill="#3eb0ba"></path>
+                      </marker>
+                    </defs>
+                    <path d="M50,134 A125,125 0 0 1 128,50" fill="none" stroke="#3eb0ba" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#api-seq-arrowhead)"></path>
+                    <path d="M226,50 A125,125 0 0 1 310,128" fill="none" stroke="#3eb0ba" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#api-seq-arrowhead)"></path>
+                    <path d="M310,226 A125,125 0 0 1 232,310" fill="none" stroke="#3eb0ba" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#api-seq-arrowhead)"></path>
+                    <path d="M134,310 A125,125 0 0 1 50,232" fill="none" stroke="#3eb0ba" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#api-seq-arrowhead)"></path>
+                  </svg>
+                  <div class="api-seq-orbit api-seq-orbit-1">
+                    <div class="api-seq-step api-seq-step-tight">
+                      <span class="api-seq-method api-seq-post">POST</span>
+                      <code class="api-seq-path">/get_batch</code>
+                    </div>
+                  </div>
+                  <div class="api-seq-orbit api-seq-orbit-2">
+                    <div class="api-seq-step api-seq-step-action">
+                      <span class="api-seq-action">Label in QGIS</span>
+                    </div>
+                  </div>
+                  <div class="api-seq-orbit api-seq-orbit-3">
+                    <div class="api-seq-step api-seq-step-tight api-seq-step-optional">
+                      <span class="api-seq-method api-seq-post">POST</span>
+                      <code class="api-seq-path">/segment</code>
+                      <span class="api-seq-note">optional</span>
+                    </div>
+                  </div>
+                  <div class="api-seq-orbit api-seq-orbit-4">
+                    <div class="api-seq-step api-seq-step-tight">
+                      <span class="api-seq-method api-seq-post">POST</span>
+                      <code class="api-seq-path">/train</code>
+                      <span class="api-seq-note">for Uncertainty, Certainty, and MultimodAL</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="api-seq-arrow" aria-hidden="true"></div>
+              <div class="api-seq-step api-seq-step-optional">
+                <span class="api-seq-method api-seq-post">POST</span>
+                <code class="api-seq-path">/classify</code>
+                <span class="api-seq-note">optional</span>
+              </div>
+            </div>
+          </article>
+          <article class="call-order-card call-order-card-remote">
+            <h3>Remote wrap</h3>
+            <p>Remote mode runs that same backend sequence, with the SSH gateway around it:</p>
+            <p><code>POST /ssh_login</code> (and <code>/ssh_respond</code> as needed) until the tunnel succeeds → backend sequence → <code>POST /ssh_cancel</code> when tearing down</p>
+          </article>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <div class="footer-brand">
+          <img src="assets/img/logo.png" width="256" height="256" alt="">
+          <strong>GeoLABEL</strong>
+        </div>
+        <p>QGIS plugin for active learning on multimodal remote sensing. Author: Lucia Gordon.</p>
+      </div>
+      <div>
+        <p style="margin-bottom:0.5rem"><strong>Cite</strong></p>
+        <p class="cite">Gordon, L. GeoLABEL: Multimodal Active Learning for Annotating Remote Sensing Imagery in QGIS. <a href="https://github.com/lgordon99/geolabel">github.com/lgordon99/geolabel</a></p>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/js/main.js?v=3"></script>
+</body>
+</html>

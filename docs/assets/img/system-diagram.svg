@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="28 16 934 857" role="img" aria-labelledby="diagram-title diagram-desc">
+            <title id="diagram-title">GeoLABEL system diagram</title>
+            <desc id="diagram-desc">
+              From the QGIS plugin a shared stem forks into Local, Docker, and Remote arrows, each labeled in a break on the line.
+              All three modes run the same Backend app, which binds as localhost:8000, container:8000, or node:8000 depending on mode.
+              Docker and Remote tunnel those ports to the plugin-facing localhost:8000.
+            </desc>
+
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse" markerUnits="userSpaceOnUse" overflow="visible">
+                <path d="M 0 0.8 L 8 5 L 0 9.2 Z" fill="#156875"/>
+              </marker>
+              <marker id="arrow-pink" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse" markerUnits="userSpaceOnUse" overflow="visible">
+                <path d="M 0 0.8 L 8 5 L 0 9.2 Z" fill="#e89ab4"/>
+              </marker>
+              <marker id="arrow-light" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse" markerUnits="userSpaceOnUse" overflow="visible">
+                <path d="M 0 0.8 L 8 5 L 0 9.2 Z" fill="#c17a2e"/>
+              </marker>
+              <marker id="arrow-ink" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse" markerUnits="userSpaceOnUse" overflow="visible">
+                <path d="M 0 0.8 L 8 5 L 0 9.2 Z" fill="#142428"/>
+              </marker>
+              <linearGradient id="plugin-fill" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#3d4a54"/>
+                <stop offset="100%" stop-color="#142428"/>
+              </linearGradient>
+              <linearGradient id="api-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#f8dce6"/>
+                <stop offset="100%" stop-color="#f0b4c6"/>
+              </linearGradient>
+            </defs>
+
+            <!-- Plugin -->
+            <g class="diagram-plugin">
+              <rect x="40" y="28" width="910" height="62" rx="10" fill="url(#plugin-fill)"/>
+              <text x="495" y="66" text-anchor="middle" fill="#ffffff" font-family="Bricolage Grotesque, Georgia, serif" font-size="20" font-weight="700">QGIS plugin</text>
+            </g>
+
+            <!-- Shared stem + three mode forks with label breaks -->
+            <g class="diagram-flow-http">
+              <!-- stem from plugin to fork -->
+              <line x1="495" y1="90" x2="495" y2="146" stroke="#142428" stroke-width="3"/>
+
+              <!-- Local: upper 25 + 26px gap + lower 25 (same label padding as 22px stubs) -->
+              <path d="M 495 146 H 245 V 171" fill="none" stroke="#156875" stroke-width="3"/>
+              <text x="245" y="187" text-anchor="middle" fill="#156875" font-family="Bricolage Grotesque, Georgia, serif" font-size="16" font-weight="700">Local</text>
+              <path d="M 245 197 V 222" fill="none" stroke="#156875" stroke-width="3" marker-end="url(#arrow)"/>
+
+              <!-- Docker -->
+              <path d="M 495 146 V 171" fill="none" stroke="#e89ab4" stroke-width="3"/>
+              <text x="495" y="187" text-anchor="middle" fill="#e89ab4" font-family="Bricolage Grotesque, Georgia, serif" font-size="16" font-weight="700">Docker</text>
+              <path d="M 495 197 V 222" fill="none" stroke="#e89ab4" stroke-width="3" marker-end="url(#arrow-pink)"/>
+
+              <!-- Remote -->
+              <path d="M 495 146 H 745 V 171" fill="none" stroke="#c17a2e" stroke-width="3"/>
+              <text x="745" y="187" text-anchor="middle" fill="#c17a2e" font-family="Bricolage Grotesque, Georgia, serif" font-size="16" font-weight="700">Remote</text>
+              <path d="M 745 197 V 222" fill="none" stroke="#c17a2e" stroke-width="3" marker-end="url(#arrow-light)"/>
+
+              <!-- fork junction on top of the mode lines -->
+              <circle cx="495" cy="146" r="5" fill="#142428"/>
+
+            </g>
+
+            <!-- Mode detail panels (no repeated mode titles) -->
+            <g class="diagram-modes">
+              <rect x="135" y="230" width="220" height="56" rx="10" fill="#e4f5f6" stroke="#1f8a96" stroke-width="1.5"/>
+              <text x="245" y="252" text-anchor="middle" fill="#0a3d45" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">Backend virtual environment</text>
+              <text x="245" y="272" text-anchor="middle" fill="#156875" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="600">MPS / CUDA / CPU</text>
+
+              <rect x="385" y="230" width="220" height="56" rx="10" fill="#f8dce6" stroke="#e89ab4" stroke-width="1.5"/>
+              <text x="495" y="252" text-anchor="middle" fill="#0a3d45" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">Container</text>
+              <text x="495" y="272" text-anchor="middle" fill="#e89ab4" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="600">CPU</text>
+
+              <rect x="635" y="230" width="220" height="56" rx="10" fill="#f5e6d3" stroke="#c17a2e" stroke-width="1.5"/>
+              <text x="745" y="252" text-anchor="middle" fill="#0a3d45" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">Gateway app</text>
+              <text x="745" y="272" text-anchor="middle" fill="#c17a2e" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="600">localhost:9000</text>
+
+              <!-- SSH: 54px break, label centered (16 + gap + 16) -->
+              <path d="M 745 286 V 302" fill="none" stroke="#c17a2e" stroke-width="3"/>
+              <text x="745" y="316" text-anchor="middle" fill="#c17a2e" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">SSH</text>
+              <path d="M 745 324 V 340" fill="none" stroke="#c17a2e" stroke-width="3" marker-end="url(#arrow-light)"/>
+
+              <rect x="635" y="348" width="220" height="48" rx="10" fill="#f5e6d3" stroke="#c17a2e" stroke-width="1.5"/>
+              <text x="745" y="378" text-anchor="middle" fill="#0a3d45" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">Login node</text>
+
+              <!-- sbatch: 54px break, label centered -->
+              <path d="M 745 396 V 412" fill="none" stroke="#c17a2e" stroke-width="3"/>
+              <text x="745" y="426" text-anchor="middle" fill="#c17a2e" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">sbatch</text>
+              <path d="M 745 434 V 450" fill="none" stroke="#c17a2e" stroke-width="3" marker-end="url(#arrow-light)"/>
+
+              <rect x="635" y="458" width="220" height="44" rx="10" fill="#f5e6d3" stroke="#c17a2e" stroke-width="1.5"/>
+              <text x="745" y="486" text-anchor="middle" fill="#0a3d45" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">Compute node</text>
+
+              <line x1="745" y1="502" x2="745" y2="518" stroke="#c17a2e" stroke-width="3" marker-end="url(#arrow-light)"/>
+
+              <rect x="635" y="526" width="220" height="56" rx="10" fill="#f5e6d3" stroke="#c17a2e" stroke-width="1.5"/>
+              <text x="745" y="548" text-anchor="middle" fill="#0a3d45" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">Backend virtual environment</text>
+              <text x="745" y="568" text-anchor="middle" fill="#c17a2e" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="600">CUDA</text>
+            </g>
+
+            <!-- Mode → Backend app -->
+            <g class="diagram-flow-merge">
+              <line x1="245" y1="286" x2="245" y2="598" stroke="#156875" stroke-width="3" marker-end="url(#arrow)"/>
+              <line x1="495" y1="286" x2="495" y2="598" stroke="#e89ab4" stroke-width="3" marker-end="url(#arrow-pink)"/>
+              <line x1="745" y1="582" x2="745" y2="598" stroke="#c17a2e" stroke-width="3" marker-end="url(#arrow-light)"/>
+            </g>
+
+            <g class="diagram-backend">
+              <!-- one shared Backend app with three port labels -->
+              <rect x="135" y="606" width="720" height="68" rx="12" fill="url(#plugin-fill)" stroke="#142428" stroke-width="2"/>
+              <text x="495" y="632" text-anchor="middle" fill="#ffffff" font-family="Bricolage Grotesque, Georgia, serif" font-size="20" font-weight="700">Backend app</text>
+
+              <text x="245" y="660" text-anchor="middle" fill="#7ec8d0" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700">localhost:8000</text>
+              <text x="495" y="660" text-anchor="middle" fill="#e89ab4" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700">container:8000</text>
+              <text x="745" y="660" text-anchor="middle" fill="#e8c48a" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700">node:8000</text>
+
+              <!-- port labels → junction → plugin-facing localhost:8000 -->
+              <path d="M 245 682 V 752 H 495" fill="none" stroke="#156875" stroke-width="3" marker-start="url(#arrow)"/>
+
+              <path d="M 495 682 V 704" fill="none" stroke="#e89ab4" stroke-width="3" marker-start="url(#arrow-pink)"/>
+              <text x="495" y="720" text-anchor="middle" fill="#e89ab4" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">forward</text>
+              <path d="M 495 730 V 752" fill="none" stroke="#e89ab4" stroke-width="3"/>
+
+              <path d="M 745 682 V 704" fill="none" stroke="#c17a2e" stroke-width="3" marker-start="url(#arrow-light)"/>
+              <text x="745" y="720" text-anchor="middle" fill="#c17a2e" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">tunnel</text>
+              <path d="M 745 730 V 752 H 495" fill="none" stroke="#c17a2e" stroke-width="3"/>
+
+              <line x1="495" y1="752" x2="495" y2="789" stroke="#142428" stroke-width="3" marker-end="url(#arrow-ink)"/>
+              <circle cx="495" cy="752" r="5" fill="#142428"/>
+
+              <!-- QGIS plugin → Client API (left) and Client API → QGIS plugin (right) -->
+              <path d="M 60 90 V 425" fill="none" stroke="#142428" stroke-width="3"/>
+              <g transform="translate(60 460) rotate(-90)" fill="#142428" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">
+                <text x="0" y="-10" text-anchor="middle" dominant-baseline="middle">HTTP</text>
+                <text x="0" y="10" text-anchor="middle" dominant-baseline="middle">request</text>
+              </g>
+              <path d="M 60 495 V 829 H 387" fill="none" stroke="#142428" stroke-width="3" marker-end="url(#arrow-ink)"/>
+
+              <path d="M 595 829 H 930 V 495" fill="none" stroke="#142428" stroke-width="3"/>
+              <g transform="translate(930 460) rotate(90)" fill="#142428" font-family="Bricolage Grotesque, Georgia, serif" font-size="14" font-weight="700">
+                <text x="0" y="-10" text-anchor="middle" dominant-baseline="middle">HTTP</text>
+                <text x="0" y="10" text-anchor="middle" dominant-baseline="middle">response</text>
+              </g>
+              <path d="M 930 425 V 98" fill="none" stroke="#142428" stroke-width="3" marker-end="url(#arrow-ink)"/>
+              <rect x="395" y="797" width="200" height="64" rx="8" fill="url(#plugin-fill)" stroke="#142428" stroke-width="2"/>
+              <text x="495" y="823" text-anchor="middle" fill="#ffffff" font-family="Bricolage Grotesque, Georgia, serif" font-size="20" font-weight="700">Client API</text>
+              <text x="495" y="847" text-anchor="middle" fill="#ffffff" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700">localhost:8000</text>
+            </g>
+          </svg>

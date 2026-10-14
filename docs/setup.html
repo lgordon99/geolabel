@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Setup — GeoLABEL</title>
+  <meta name="description" content="Install the GeoLABEL QGIS plugin: clone the repo, link into the plugins folder, and enable it on macOS, Linux, or Windows.">
+  <link rel="icon" href="assets/img/logo.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css?v=22">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-bg" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="nav-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/img/logo.png" width="256" height="256" alt="">
+        <span class="brand-name">GeoLABEL</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-panel" aria-label="Open menu">Menu</button>
+      <div class="nav-panel" id="nav-panel">
+        <ul class="nav-links">
+          <li><a href="setup.html" aria-current="page">Setup</a></li>
+          <li><a href="overview.html">System Overview</a></li>
+          <li><a href="workflow.html">Workflow</a></li>
+          <li><a href="api.html">API</a></li>
+          <li><a href="case-study.html">Case Study</a></li>
+        </ul>
+        <a class="nav-github" href="https://github.com/lgordon99/geolabel" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="page">
+    <div class="wrap">
+      <header class="page-hero">
+        <h1>Setup</h1>
+        <p class="page-subhead">Install GeoLABEL in QGIS.</p>
+        <p>Clone the repository, link it into your QGIS plugins folder, and enable the plugin. Requirements: QGIS 3.x (tested with 3.44+), Python 3.9+, and macOS, Linux, or Windows.</p>
+      </header>
+
+      <section class="section">
+        <h2>Install steps</h2>
+
+        <ol class="setup-list">
+          <li>
+            <h3>Clone the repository</h3>
+            <pre class="code-block"><code>git clone https://github.com/lgordon99/geolabel.git</code></pre>
+          </li>
+          <li>
+            <h3>Link it into the QGIS plugins folder</h3>
+            <p>Symlink or copy the repo so the directory is named <code>geolabel</code>:</p>
+
+            <div class="os-blocks">
+              <div class="os-block">
+                <h4>macOS</h4>
+                <pre class="code-block"><code>ln -s /path/to/geolabel "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
+              </div>
+              <div class="os-block">
+                <h4>Linux</h4>
+                <pre class="code-block"><code>ln -s /path/to/geolabel "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
+              </div>
+              <div class="os-block">
+                <h4>Windows</h4>
+                <p class="os-note">PowerShell; adjust the target path and profile if needed.</p>
+                <pre class="code-block"><code>New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "C:\path\to\geolabel"</code></pre>
+              </div>
+            </div>
+          </li>
+          <li>
+            <h3>Enable GeoLABEL in QGIS</h3>
+            <p class="setup-oneline">Open <strong>Plugins → Manage and Install Plugins → Installed</strong> and enable <strong>GeoLABEL</strong>.</p>
+          </li>
+          <li>
+            <h3>Open the panel</h3>
+            <p>Use the toolbar icon or <strong>Plugins → GeoLABEL</strong>.</p>
+          </li>
+        </ol>
+
+        <p style="margin-top:1.75rem">
+          <a class="btn btn-solid" href="workflow.html">Continue to the workflow →</a>
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <div class="footer-brand">
+          <img src="assets/img/logo.png" width="256" height="256" alt="">
+          <strong>GeoLABEL</strong>
+        </div>
+        <p>QGIS plugin for active learning on multimodal remote sensing. Author: Lucia Gordon.</p>
+      </div>
+      <div>
+        <p style="margin-bottom:0.5rem"><strong>Cite</strong></p>
+        <p class="cite">Gordon, L. GeoLABEL: Multimodal Active Learning for Annotating Remote Sensing Imagery in QGIS. <a href="https://github.com/lgordon99/geolabel">github.com/lgordon99/geolabel</a></p>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/js/main.js?v=3"></script>
+</body>
+</html>

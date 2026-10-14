@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workflow — GeoLABEL</title>
+  <meta name="description" content="End-to-end GeoLABEL workflow: sites, ROIs, patchify, active learning, SAM2 segmentation, and classification.">
+  <link rel="icon" href="assets/img/logo.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css?v=56">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-bg" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="nav-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/img/logo.png" width="256" height="256" alt="">
+        <span class="brand-name">GeoLABEL</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-panel" aria-label="Open menu">Menu</button>
+      <div class="nav-panel" id="nav-panel">
+        <ul class="nav-links">
+          <li><a href="setup.html">Setup</a></li>
+          <li><a href="overview.html">System Overview</a></li>
+          <li><a href="workflow.html" aria-current="page">Workflow</a></li>
+          <li><a href="api.html">API</a></li>
+          <li><a href="case-study.html">Case Study</a></li>
+        </ul>
+        <a class="nav-github" href="https://github.com/lgordon99/geolabel" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="page">
+    <div class="wrap">
+      <header class="page-hero page-hero-full">
+        <h1>Workflow</h1>
+        <p class="page-subhead">From stacked rasters to labeled patches.</p>
+        <p>A typical session moves from project organization, through patch generation and strategy choice, into an interactive labeling loop with optional segmentation and model inference. All interaction stays on the QGIS canvas and GeoLABEL panel: map context for each patch, strategy controls, and progress for training or remote setup. The backend is an implementation detail—local process, container, or Slurm job behind an SSH tunnel.</p>
+      </header>
+
+      <section class="section section-full-copy">
+        <h2>End-to-end loop</h2>
+        <div class="flow">
+          <article class="flow-step">
+            <div class="flow-copy">
+              <p class="flow-index">01</p>
+              <h3>Open a QGIS project</h3>
+              <p>Create or open a QGIS project and save it. Enable the GeoLABEL plugin from the toolbar or Plugins menu.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/01-open-project.png</code></span>
+              <!-- <img src="assets/img/workflow/01-open-project.png" alt="Opening and saving a QGIS project with GeoLABEL enabled" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+
+          <article class="flow-step flow-step-flip">
+            <div class="flow-copy">
+              <p class="flow-index">02</p>
+              <h3>Choose a project folder</h3>
+              <p>Select a GeoLABEL project folder. The plugin stores patches, metadata, and outputs there for the rest of the session.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/02-project-folder.png</code></span>
+              <!-- <img src="assets/img/workflow/02-project-folder.png" alt="Choosing the GeoLABEL project folder in the plugin panel" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+
+          <article class="flow-step">
+            <div class="flow-copy">
+              <p class="flow-index">03</p>
+              <h3>Organize sites and modalities</h3>
+              <p>Add raster layers and group them into sites. Assign modality, selected bands, and related metadata in the site tables so the backend knows how to stack each patch.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/03-sites-modalities.png</code></span>
+              <!-- <img src="assets/img/workflow/03-sites-modalities.png" alt="Site and modality tables in the GeoLABEL panel" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+
+          <article class="flow-step flow-step-flip">
+            <div class="flow-copy">
+              <p class="flow-index">04</p>
+              <h3>Draw ROIs and crop</h3>
+              <p>Optionally delineate regions of interest, then crop TIFFs to those ROIs so labeling focuses on the analysis extent rather than full scenes.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/04-rois-crop.png</code></span>
+              <!-- <img src="assets/img/workflow/04-rois-crop.png" alt="ROI polygons and cropped TIFF extents on the map" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+
+          <article class="flow-step">
+            <div class="flow-copy">
+              <p class="flow-index">05</p>
+              <h3>Patchify</h3>
+              <p>Tile the cropped imagery into patches that become the unit of labeling, training, and batch selection.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/05-patchify.png</code></span>
+              <!-- <img src="assets/img/workflow/05-patchify.png" alt="Patch grid overlaid on cropped imagery" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+
+          <article class="flow-step flow-step-flip">
+            <div class="flow-copy">
+              <p class="flow-index">06</p>
+              <h3>Choose a strategy and mode</h3>
+              <p>Select Random, Heuristic, Uncertainty, Certainty, or MultimodAL. Pick Local, Docker, or Remote compute, then start labeling—the plugin prepares the runtime and backend.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/06-strategy-mode.png</code></span>
+              <!-- <img src="assets/img/workflow/06-strategy-mode.png" alt="Active learning strategy and compute mode selectors" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+
+          <article class="flow-step">
+            <div class="flow-copy">
+              <p class="flow-index">07</p>
+              <h3>Label the proposed batch</h3>
+              <p>Advance through suggested patches on the map. Use Segment with SAM2 prompts when polygon masks help; labels feed the next training round for model-based strategies.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/07-label-batch.png</code></span>
+              <!-- <img src="assets/img/workflow/07-label-batch.png" alt="Labeling a suggested patch on the QGIS canvas" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+
+          <article class="flow-step flow-step-flip">
+            <div class="flow-copy">
+              <p class="flow-index">08</p>
+              <h3>Classify and iterate</h3>
+              <p>Classify all patches to propagate model predictions across the unlabeled pool, then continue labeling newly ranked batches until coverage or accuracy goals are met.</p>
+            </div>
+            <figure class="flow-media">
+              <span class="flow-placeholder">Add screenshot<br><code>workflow/08-classify.png</code></span>
+              <!-- <img src="assets/img/workflow/08-classify.png" alt="Predicted labels across the unlabeled patch pool" width="1280" height="720" loading="lazy"> -->
+            </figure>
+          </article>
+        </div>
+      </section>
+
+      <section class="section section-full-copy">
+        <h2>Remote path in brief</h2>
+        <div class="callout">
+          <p>First Local or Remote setup downloads a standalone Python runtime and dependencies under <code>~/.geolabel_runtime</code>. Later sessions reuse that environment (or a cached remote venv archive) and start much faster.</p>
+        </div>
+        <ol>
+          <li>Select Remote, enter username and login host, then complete SSH / 2FA in the panel.</li>
+          <li>Confirm a remote base directory; project files sync under <code>geolabel_{project_name}/</code>.</li>
+          <li>The plugin submits a Slurm job, opens a tunnel via the local SSH gateway (port 9000 → backend on 8000), and continues the usual labeling flow once setup finishes.</li>
+        </ol>
+        <p style="margin-top:1.5rem">
+          <a class="btn btn-solid" href="case-study.html">See a case study →</a>
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <div class="footer-brand">
+          <img src="assets/img/logo.png" width="256" height="256" alt="">
+          <strong>GeoLABEL</strong>
+        </div>
+        <p>QGIS plugin for active learning on multimodal remote sensing. Author: Lucia Gordon.</p>
+      </div>
+      <div>
+        <p style="margin-bottom:0.5rem"><strong>Cite</strong></p>
+        <p class="cite">Gordon, L. GeoLABEL: Multimodal Active Learning for Annotating Remote Sensing Imagery in QGIS. <a href="https://github.com/lgordon99/geolabel">github.com/lgordon99/geolabel</a></p>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/js/main.js?v=7"></script>
+</body>
+</html>
