@@ -289,7 +289,7 @@ def ask_remote_base_dir():
     awaiting_remote_base_dir = True
 
     yield json.dumps({
-        'prompt': 'Base directory for the project folder on the remote server:',
+        'prompt': 'Base directory for the remote project folder:',
         'echo': True,
         'default_remote_base_dir': default_remote_base_dir
     }) + '\n'
