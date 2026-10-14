@@ -179,7 +179,7 @@ class TrainingProgressCallback(Callback):
 
 @app.get('/')
 def root():
-    return {'status': 'The local backend is online!'}
+    return {'status': 'The backend is online!'}
 
 @app.post('/setup')
 async def setup(request: Request):
@@ -205,7 +205,6 @@ async def setup(request: Request):
 @app.post('/get_batch')
 async def get_batch(request: Request):
     data = await request.json()
-    mode = data['mode']
 
     async def run_get_batch():
         result = get_batch_patch_ids(data['active_learning_strategy'], data['unlabeled_patch_ids'], data.get('unlabeled_patch_ranks'), model, datamodule)
