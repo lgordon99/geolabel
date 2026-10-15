@@ -62,6 +62,49 @@ class RemoteSession:
         except queue.Empty:
             raise TimeoutError('Timed out waiting for a response')
 
+    def _auth_publickey(self):
+        # SSH agent
+        try:
+            agent = paramiko.Agent()
+            for key in agent.get_keys():
+                try:
+                    self.transport.auth_publickey(self.username, key)
+                    if self.transport.is_authenticated():
+                        return
+                except paramiko.AuthenticationException:
+                    continue
+        except Exception:
+            pass
+        # Default key files
+        key_loaders = [
+            (paramiko.Ed25519Key, os.path.expanduser('~/.ssh/id_ed25519')),
+            (paramiko.RSAKey, os.path.expanduser('~/.ssh/id_rsa')),
+            (paramiko.ECDSAKey, os.path.expanduser('~/.ssh/id_ecdsa')),
+        ]
+        for key_cls, path in key_loaders:
+            if not os.path.isfile(path):
+                continue
+            try:
+                key = key_cls.from_private_key_file(path)
+            except paramiko.PasswordRequiredException:
+                passphrase = self._ask(f'Passphrase for {path}:', echo=False)
+                try:
+                    key = key_cls.from_private_key_file(path, password=passphrase)
+                except Exception:
+                    continue
+            except Exception:
+                continue
+            try:
+                self.transport.auth_publickey(self.username, key)
+                if self.transport.is_authenticated():
+                    return
+            except paramiko.AuthenticationException:
+                continue
+
+    def _auth_password(self):
+        password = self._ask(f'Password:', echo=False)
+        self.transport.auth_password(self.username, password)
+
     def _interactive_handler(self, title, instructions, prompt_list):
         header = '\n'.join(s.strip() for s in (title, instructions) if s and s.strip())
         replies = []
@@ -79,14 +122,32 @@ class RemoteSession:
             self.transport.auth_timeout = ANSWER_TIMEOUT
             self.transport.start_client(timeout=30)
 
-            remaining = self.transport.auth_interactive(self.username, self._interactive_handler)
+            allowed = []
 
-            while not self.transport.is_authenticated() and 'keyboard-interactive' in remaining:
-                remaining = self.transport.auth_interactive(self.username, self._interactive_handler)
+            try:
+                self.transport.auth_none(self.username)
+            except paramiko.BadAuthenticationType as e:
+                allowed = list(e.allowed_types or [])
+            except paramiko.AuthenticationException:
+                pass
 
+            # Prefer the same order as OpenSSH: publickey → keyboard-interactive → password
+            if not self.transport.is_authenticated() and 'publickey' in allowed:
+                try:
+                    self._auth_publickey()
+                except Exception:
+                    pass
+            if not self.transport.is_authenticated() and 'keyboard-interactive' in allowed:
+                try:
+                    remaining = self.transport.auth_interactive(self.username, self._interactive_handler)
+                    while not self.transport.is_authenticated() and 'keyboard-interactive' in remaining:
+                        remaining = self.transport.auth_interactive(self.username, self._interactive_handler)
+                except Exception:
+                    pass
+            if not self.transport.is_authenticated() and 'password' in allowed:
+                self._auth_password()
             if not self.transport.is_authenticated():
-                raise paramiko.AuthenticationException('Authentication failed')
-
+                raise paramiko.AuthenticationException(f'Authentication failed (server allows: {allowed or "unknown"})')
             self.events.put({'ok': True})
         except Exception as e:
             self.close()
@@ -341,10 +402,19 @@ def remote_setup(data):
 
     os.remove(tmp.name)
     partition = remote_session.run(r'''
-    PART=$(sinfo -h -o "%P %G %a %A" | awk '$2 != "(null)" && $3 == "up" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) {split($4,a,"/"); if (a[2]+0 > 0) print $1}}' | sort -u | head -n1)
+    # Prefer default (*) GPU partition (ignore idle count)
+    PART=$(sinfo -h -o "%P %G" | awk '$2 != "(null)" && $1 ~ /\*$/ {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) {print $1; exit}}')
+    # Else: first idle GPU partition (%A alone — avoid mixing with %a)
+    [ -n "$PART" ] || PART=$(sinfo -h -o "%P %G %A" | awk '$2 != "(null)" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) {split($3,a,"/"); if (a[2]+0 > 0) print $1}}' | sort -u | head -n1)
+    # Else: any GPU partition
     [ -n "$PART" ] || PART=$(sinfo -h -o "%P %G" | awk '$2 != "(null)" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) print $1}' | sort -u | head -n1)
     printf '%s' "$PART"
-    ''').strip() # gets the first idle GPU partition if there is one, otherwise gets the first partition
+    ''').strip()
+    # partition = remote_session.run(r'''
+    # PART=$(sinfo -h -o "%P %G %a %A" | awk '$2 != "(null)" && $3 == "up" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) {split($4,a,"/"); if (a[2]+0 > 0) print $1}}' | sort -u | head -n1)
+    # [ -n "$PART" ] || PART=$(sinfo -h -o "%P %G" | awk '$2 != "(null)" {gsub(/\*$/,"",$1); if ($1 !~ /requeue/) print $1}' | sort -u | head -n1)
+    # printf '%s' "$PART"
+    # ''').strip() # gets the first idle GPU partition if there is one, otherwise gets the first partition
 
     if not partition:
         yield json.dumps({'error': 'No GPU partitions found'}) + '\n'
