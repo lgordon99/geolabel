@@ -122,6 +122,7 @@ class GeoLABEL:
         self.is_open_project = bool(self.project.fileName()) # returns True if a project is currently open (i.e., if the project has a file name), otherwise returns False
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
         self.signals_connected = False
+        self.mode = None
         self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 20px; }' # defines the style for section headers
         self.button_style = "QPushButton { border: none; border-radius: 4px; padding: 6px 12px; background-color: #ffccf9 } QPushButton:hover { background-color: #faa2f4; } QPushButton:disabled { padding: 6px 12px; background-color: #ffccf9; }"
         self.dropdown_style = """
@@ -3051,6 +3052,7 @@ class GeoLABEL:
         self.active_learning_strategy_container.setVisible(False)
 
         self.mode_dropdown.setCurrentIndex(0)
+        self.mode = None
 
         self.start_labeling_button.setVisible(True)
         self.labeling_instructions_label.setVisible(False)
@@ -3067,5 +3069,29 @@ class GeoLABEL:
         self.segment_button.setEnabled(False)
         self._deactivate_segmentation_prompt_tool()
 
+        # Remote / SSH UI
+        self.awaiting_ssh_response = False
+        self.awaiting_remote_base_dir = False
+        self.ssh_prompt_container.setVisible(False)
+        self.ssh_prompt_label.setText('')
+        self.ssh_response_input.clear()
+        self.ssh_response_input.setEchoMode(QLineEdit.Normal)
+
+        self.setup_progress_bar.setVisible(False)
+        self.setup_progress_bar.setValue(0)
+        self.setup_status_label.setVisible(False)
+        self.setup_status_label.setText('')
+
+        self.login_button.setText('Login')
+        self.login_button.setEnabled(True)
+        self.login_button.setVisible(bool(self.remote_host_input.text().strip()))
+
+        self.remote_container.setVisible(False)  # mode reset to Select... already
+        self.labeling_section.setVisible(False)
+        self.classify_button.setVisible(False)
+
         self.metadata = {}
         QgsExpressionContextUtils.setProjectVariables(self.project, {})
+        self.remote_base_dir = None
+        self.remote_dir = None
+        self.job_id = None
