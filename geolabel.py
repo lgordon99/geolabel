@@ -1721,7 +1721,7 @@ class GeoLABEL:
 
                 layer = tiff_data['layer']
                 layer_name = layer.name()
-                layer.setDataSource(layer.source(), layer_name, 'gdal')
+                layer.setDataSource('', layer_name, 'gdal')
                 QApplication.processEvents()
                 os.replace(tmp_path, path)
                 layer.setDataSource(path, layer_name, 'gdal')
