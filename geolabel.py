@@ -1774,9 +1774,12 @@ class GeoLABEL:
                             block_data = src.read(window=src_window, boundless=True, fill_value=src.nodata)
                             dst.write(block_data, window=window)
 
-                os.replace(tmp_path, tiff_source)
                 layer = tiff_data['layer']
-                layer.setDataSource(layer.source(), layer.name(), 'gdal')
+                layer_name = layer.name()
+                layer.setDataSource('', layer_name, 'gdal')
+                QApplication.processEvents()
+                os.replace(tmp_path, tiff_source.split('|')[0])
+                layer.setDataSource(tiff_source.split('|')[0], layer_name, 'gdal')
                 layer.triggerRepaint()
 
             # CREATE FEATURES FOR EACH PATCH
