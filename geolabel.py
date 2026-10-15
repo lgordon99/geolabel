@@ -1719,9 +1719,12 @@ class GeoLABEL:
                             data = src.read(window=src_window)
                             dst.write(data, window=dst_window)
 
-                os.replace(tmp_path, path)
                 layer = tiff_data['layer']
-                layer.setDataSource(layer.source(), layer.name(), 'gdal')
+                layer_name = layer.name()
+                layer.setDataSource(layer.source(), layer_name, 'gdal')
+                QApplication.processEvents()
+                os.replace(tmp_path, path)
+                layer.setDataSource(path, layer_name, 'gdal')
                 layer.triggerRepaint()
 
             # GET EXTENT OF ALL TIFFS IN THE SITE
