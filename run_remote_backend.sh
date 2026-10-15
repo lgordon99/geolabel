@@ -40,7 +40,7 @@ download() {
   for attempt in $(seq 1 "${max_attempts}"); do
     echo "Download attempt ${attempt}/${max_attempts}: ${url}"
     if command -v curl >/dev/null 2>&1; then
-      if curl -fL --retry 3 --retry-delay 2 --retry-all-errors -o "${dest}" "${url}"; then
+      if curl -fL --retry 3 --retry-delay 2 -o "${dest}" "${url}"; then
         return 0
       fi
     elif command -v wget >/dev/null 2>&1; then
