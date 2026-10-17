@@ -42,7 +42,7 @@ PYTHON_VERSIONS = {
     (3, 12): '3.12.8',
     (3, 13): '3.13.1'
 } # maps Python minor versions to their latest patch versions in the release from python-build-standalone
-PYTHON_FULL_VERSION = PYTHON_VERSIONS[version_tuple] if version_tuple in PYTHON_VERSIONS else f'{version_tuple[0]}.{version_tuple[1]}.0' # fallback to latest patch version
+PYTHON_FULL_VERSION = PYTHON_VERSIONS.get(version_tuple, PYTHON_VERSIONS[(3, 13)])
 STANDALONE_PYTHON_EXECUTABLE_PATH = os.path.join(PYTHON_DIR, 'python', 'python.exe') if sys.platform == 'win32' else os.path.join(PYTHON_DIR, 'python', 'bin', 'python3')
 UV_DIR = os.path.join(CACHE_DIR, 'uv')
 UV_VERSION = '0.10.6'
