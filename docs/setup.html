@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=22">
+  <link rel="stylesheet" href="assets/css/styles.css?v=78">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -53,21 +53,24 @@
           </li>
           <li>
             <h3>Link it into the QGIS plugins folder</h3>
-            <p>Symlink or copy the repo so the directory is named <code>geolabel</code>:</p>
+            <p>Create the plugins folder if needed, then symlink or copy the repo so the directory is named <code>geolabel</code>:</p>
 
             <div class="os-blocks">
               <div class="os-block">
                 <h4>macOS</h4>
-                <pre class="code-block"><code>ln -s /path/to/geolabel "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
+                <pre class="code-block"><code>mkdir -p "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins"
+ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
               </div>
               <div class="os-block">
                 <h4>Linux</h4>
-                <pre class="code-block"><code>ln -s /path/to/geolabel "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
+                <pre class="code-block"><code>mkdir -p "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins"
+ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
               </div>
               <div class="os-block">
                 <h4>Windows</h4>
                 <p class="os-note">PowerShell; adjust the target path and profile if needed.</p>
-                <pre class="code-block"><code>New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "C:\path\to\geolabel"</code></pre>
+                <pre class="code-block"><code>New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
+New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "&lt;PATH_TO_GEOLABEL&gt;"</code></pre>
               </div>
             </div>
           </li>
