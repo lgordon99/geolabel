@@ -248,7 +248,7 @@ def verify_standalone_python():
 
     if result.returncode == 0:
         version_output = result.stdout.strip().split()[0]
-        expected_prefix = f'{PYTHON_VERSION_MAJOR}.{PYTHON_VERSION_MINOR}'
+        expected_prefix = '.'.join(PYTHON_FULL_VERSION.split('.')[:2])
 
         if not version_output.startswith(expected_prefix):
             msg = f'Version mismatch: downloaded {version_output}, expected {PYTHON_FULL_VERSION}'
