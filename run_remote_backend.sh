@@ -128,7 +128,7 @@ if [[ ! -x "${VENV_DIR}/bin/python" ]] || [[ "${need_rebuild}" -eq 1 ]]; then
 
     echo "Installing SAM2..."
     "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" --no-build-isolation \
-      'git+https://github.com/facebookresearch/sam2.git'
+      'https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip'
 
     echo "Saving venv archive..."
     tar -cf "${VENV_ARCHIVE}.partial" -C "${VENV_DIR}" .
