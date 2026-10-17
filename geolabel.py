@@ -244,7 +244,6 @@ class GeoLABEL:
         self.site_input.setPlaceholderText('Enter a site name')
         self.site_input.setFixedWidth(self.site_input.fontMetrics().horizontalAdvance(self.site_input.placeholderText()) + 10)
         self.site_input.textChanged.connect(self._update_site_input_width)
-        # self.site_input.returnPressed.connect(self._on_site_added)
         self.site_input.editingFinished.connect(self._on_site_added)
         self.site_input.setVisible(False)
 
@@ -289,7 +288,6 @@ class GeoLABEL:
         self.modality_input.setPlaceholderText('Enter a modality name (e.g. RGB, thermal, LiDAR)')
         self.modality_input.setFixedWidth(self.modality_input.fontMetrics().horizontalAdvance(self.modality_input.placeholderText()) + 10)
         self.modality_input.textChanged.connect(self._update_modality_input_width)
-        # self.modality_input.returnPressed.connect(self._on_modality_added)
         self.modality_input.editingFinished.connect(self._on_modality_added)
         self.modality_input.setVisible(False)
 
@@ -1925,6 +1923,7 @@ class GeoLABEL:
 
             # CREATE FEATURES FOR EACH PATCH
             self.setup_status_label.setText(f'Creating {site} patches...')
+            self.setup_status_label.setVisible(True)
             QApplication.processEvents()
 
             start_x = extent_left
