@@ -244,7 +244,8 @@ class GeoLABEL:
         self.site_input.setPlaceholderText('Enter a site name')
         self.site_input.setFixedWidth(self.site_input.fontMetrics().horizontalAdvance(self.site_input.placeholderText()) + 10)
         self.site_input.textChanged.connect(self._update_site_input_width)
-        self.site_input.returnPressed.connect(self._on_site_added)
+        # self.site_input.returnPressed.connect(self._on_site_added)
+        self.site_input.editingFinished.connect(self._on_site_added)
         self.site_input.setVisible(False)
 
         self.sites_tip_label = QLabel('Drag TIFF(s) into the site group in the Layers panel.')
@@ -288,7 +289,8 @@ class GeoLABEL:
         self.modality_input.setPlaceholderText('Enter a modality name (e.g. RGB, thermal, LiDAR)')
         self.modality_input.setFixedWidth(self.modality_input.fontMetrics().horizontalAdvance(self.modality_input.placeholderText()) + 10)
         self.modality_input.textChanged.connect(self._update_modality_input_width)
-        self.modality_input.returnPressed.connect(self._on_modality_added)
+        # self.modality_input.returnPressed.connect(self._on_modality_added)
+        self.modality_input.editingFinished.connect(self._on_modality_added)
         self.modality_input.setVisible(False)
 
         modalities_layout.addLayout(modality_header_layout)
@@ -1728,6 +1730,9 @@ class GeoLABEL:
 
             self.setup_progress_bar.setValue(start_row + rows_in_current_chunk)
             QApplication.processEvents()
+
+        self.setup_progress_bar.setVisible(False)
+        QApplication.processEvents()
 
         if first_valid_row_in_tiff is None: # if there are no valid pixels in the raster
             return Window(0, 0, 0, 0)
