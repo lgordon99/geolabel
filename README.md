@@ -13,21 +13,24 @@ Active learning for labeling multimodal remote sensing imagery in QGIS.
 git clone https://github.com/lgordon99/geolabel.git
 ```
 
-2. Symlink or copy it into your QGIS plugins folder so the directory is named `geolabel`:
+2. Create the QGIS plugins folder if it does not exist yet, then symlink or copy the repo so the directory is named `geolabel`:
 
 **macOS**
 ```bash
-ln -s /path/to/geolabel "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/geolabel"
+mkdir -p "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins"
+ln -s <PATH_TO_GEOLABEL> "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/geolabel"
 ```
 
 **Linux**
 ```bash
-ln -s /path/to/geolabel "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/geolabel"
+mkdir -p "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins"
+ln -s <PATH_TO_GEOLABEL> "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/geolabel"
 ```
 
 **Windows** (PowerShell; adjust username/profile if needed)
 ```powershell
-New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "C:\path\to\geolabel"
+New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
+New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "<PATH_TO_GEOLABEL>"
 ```
 
 3. In QGIS: **Plugins → Manage and Install Plugins → Installed** → enable **GeoLABEL**.
