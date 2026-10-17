@@ -527,6 +527,17 @@ a:hover {
   color: white;
 }
 
+.btn-icon {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* —— Page hero (inner pages) —— */
 .page-hero {
   padding: 3.25rem 0 2.25rem;
@@ -1477,12 +1488,13 @@ a:hover {
 }
 
 /* —— Setup / install —— */
-.setup-list {
+.section ol.setup-list {
   list-style: none;
   margin: 1.5rem 0 0;
   padding: 0;
+  padding-left: 0;
   counter-reset: setup;
-  max-width: 48rem;
+  max-width: none;
 }
 
 .setup-list > li {
@@ -1528,6 +1540,15 @@ a:hover {
 .setup-list p {
   margin: 0 0 0.75rem;
   max-width: none;
+}
+
+.inline-plugin-icon {
+  display: inline-block;
+  width: 1.35em;
+  height: 1.35em;
+  vertical-align: -0.28em;
+  border-radius: 0.28em;
+  margin: 0 0.2em;
 }
 
 .setup-oneline {

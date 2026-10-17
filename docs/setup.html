@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=78">
+  <link rel="stylesheet" href="assets/css/styles.css?v=81">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -40,7 +40,7 @@
       <header class="page-hero">
         <h1>Setup</h1>
         <p class="page-subhead">Install GeoLABEL in QGIS.</p>
-        <p>Clone the repository, link it into your QGIS plugins folder, and enable the plugin. Requirements: QGIS 3.x (tested with 3.44+), Python 3.9+, and macOS, Linux, or Windows.</p>
+        <p>Download or clone the repository, link it into your QGIS plugins folder, and enable the plugin. Requirements: QGIS 3.x (tested with 3.44+), Python 3.9+, and macOS, Linux, or Windows.</p>
       </header>
 
       <section class="section">
@@ -48,12 +48,16 @@
 
         <ol class="setup-list">
           <li>
-            <h3>Clone the repository</h3>
+            <h3>Get the code</h3>
+            <p>
+              <a class="btn btn-solid" href="https://github.com/lgordon99/geolabel/archive/main.zip" rel="noopener"><svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/></svg>Download ZIP</a>
+            </p>
+            <p>Or clone with Git:</p>
             <pre class="code-block"><code>git clone https://github.com/lgordon99/geolabel.git</code></pre>
           </li>
           <li>
             <h3>Link it into the QGIS plugins folder</h3>
-            <p>Create the plugins folder if needed, then symlink or copy the repo so the directory is named <code>geolabel</code>:</p>
+            <p>Open a terminal (Terminal on macOS and Linux, PowerShell on Windows). Replace <code>&lt;PATH_TO_GEOLABEL&gt;</code> with the path to the GeoLABEL code before running the commands below:</p>
 
             <div class="os-blocks">
               <div class="os-block">
@@ -68,7 +72,6 @@ ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/.local/share/QGIS/QGIS3/profiles/default/p
               </div>
               <div class="os-block">
                 <h4>Windows</h4>
-                <p class="os-note">PowerShell; adjust the target path and profile if needed.</p>
                 <pre class="code-block"><code>New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
 New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "&lt;PATH_TO_GEOLABEL&gt;"</code></pre>
               </div>
@@ -80,7 +83,7 @@ New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\pyth
           </li>
           <li>
             <h3>Open the panel</h3>
-            <p>Use the toolbar icon or <strong>Plugins → GeoLABEL</strong>.</p>
+            <p>Use the toolbar icon <img class="inline-plugin-icon" src="assets/img/logo.png" alt="GeoLABEL" width="24" height="24"> or <strong>Plugins → GeoLABEL</strong>.</p>
           </li>
         </ol>
 
