@@ -459,7 +459,10 @@ def cuda_available():
     if sys.platform == 'darwin':
         return False
 
-    response = subprocess.run(['nvidia-smi'], capture_output=True, text=True, timeout=5, **_get_subprocess_kwargs())
+    try:
+        response = subprocess.run(['nvidia-smi'], capture_output=True, text=True, timeout=5, **_get_subprocess_kwargs())
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return False
 
     return response.returncode == 0
 
