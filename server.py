@@ -503,9 +503,16 @@ def install_dependencies(server_type, progress_callback):
             return False, f'Package install failed: {msg}'
 
         # 3) SAM2 from GitHub
+        # ok, msg = _run_uv_pip_install(
+        #     server_type,
+        #     ['--no-build-isolation', 'git+https://github.com/facebookresearch/sam2.git'],
+        #     progress_callback,
+        #     progress=90,
+        #     label='Installing SAM2...'
+        # )
         ok, msg = _run_uv_pip_install(
             server_type,
-            ['--no-build-isolation', 'git+https://github.com/facebookresearch/sam2.git'],
+            ['--no-build-isolation', 'https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip'],
             progress_callback,
             progress=90,
             label='Installing SAM2...'
