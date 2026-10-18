@@ -2231,7 +2231,10 @@ class GeoLABEL:
         if self.mode == 'Local':
             server.stop_server('backend')
         elif self.mode == 'Docker':
-            self._stop_geolabel_container()
+            try:
+                self._stop_geolabel_container()
+            except Exception:
+                pass
         elif self.mode == 'Remote':
             if getattr(self, 'job_id', None):
                 requests.post('http://localhost:9000/ssh_cancel', json={'job_id': self.job_id})
@@ -2243,26 +2246,29 @@ class GeoLABEL:
             self.mode = text
             self._reset_labeling_ui_for_mode_switch()
 
-            if text == 'Docker':
-                self.docker_missing_label.setVisible(self.docker_path is None)
-            else:
-                self.docker_missing_label.setVisible(False)
-
             if text == 'Remote':
                 self.remote_container.setVisible(True)
                 self.labeling_section.setVisible(False)
+            elif text == 'Docker':
+                self.remote_container.setVisible(False)
+                docker_running, error = self._check_docker_running()
+
+                if docker_running:
+                    self.setup_status_label.setVisible(False)
+                    self.labeling_section.setVisible(True)
+                else:
+                    self.setup_status_label.setText(error)
+                    self.setup_status_label.setVisible(True)
+                    self.labeling_section.setVisible(False)
             else:
                 self.remote_container.setVisible(False)
-
-                if text == 'Docker':
-                    self.labeling_section.setVisible(self.docker_path is not None)
-                else:
-                    self.labeling_section.setVisible(True)
+                self.labeling_section.setVisible(True)
+                self.setup_status_label.setVisible(False)
         else:
             self.mode = None
             self.remote_container.setVisible(False)
             self.labeling_section.setVisible(False)
-            self.docker_missing_label.setVisible(False)
+            self.setup_status_label.setVisible(False)
 
         QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', self.mode)
 
@@ -2632,7 +2638,11 @@ class GeoLABEL:
         response = requests.post(f'http://localhost:8000/setup', json=post_dict)
 
     def _stop_geolabel_container(self):
-        self._check_docker_running()
+        docker_running, error = self._check_docker_running()
+
+        if not docker_running:
+            raise RuntimeError(error)
+
         docker_check_container_running = [self.docker_path, 'ps', '-aq', '-f', 'name=geolabel'] # checks if any docker containers with 'geolabel' in their name are currently running
         result = subprocess.run(docker_check_container_running, capture_output=True, text=True, check=True)
 
