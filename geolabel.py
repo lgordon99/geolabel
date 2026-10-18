@@ -2052,8 +2052,15 @@ class GeoLABEL:
     def _remove_no_data_patches(self, site, features):
         filtered_features = []
         open_tiffs = [rasterio.open(tiff_source.split('|')[0]) for tiff_source in self.metadata[site]['tiffs'].keys()] # opens all TIFF layers for the site using rasterio and stores the open dataset objects in a list for efficient access during patch filtering
+        total_patches = len(features)
+        self.setup_progress_bar.setRange(0, total_patches)
+        self.setup_progress_bar.setValue(0)
+        self.setup_progress_bar.setFormat(f'Removing no data patches for {site} (%p%)')
+        self.setup_progress_bar.setVisible(True)
+        self.setup_status_label.setVisible(False)
+        QApplication.processEvents()
 
-        for feature in features:
+        for i, feature in enumerate(features):
             bbox = feature.geometry().boundingBox()
             keep_patch = False
 
@@ -2070,8 +2077,14 @@ class GeoLABEL:
             if keep_patch:
                 filtered_features.append(feature)
 
+            if i % 10 == 0 or i + 1 == total_patches:
+                self.setup_progress_bar.setValue(i)
+                QApplication.processEvents()
+
         for src in open_tiffs:
             src.close()
+
+        self.setup_progress_bar.setVisible(False)
 
         return filtered_features
 
@@ -2691,7 +2704,7 @@ class GeoLABEL:
 
             with rasterio.open(domain_knowledge_modality_tiff_source) as tiff:
                 window = from_bounds(patch_extent.xMinimum(), patch_extent.yMinimum(), patch_extent.xMaximum(), patch_extent.yMaximum(), tiff.transform).intersection(Window(0, 0, tiff.width, tiff.height)).round_offsets().round_lengths()
-                patch_has_valid_domain_knowledge_modality_pixels = tiff.read(band, window=window, masked=True).count() > 0
+                patch_has_valid_domain_knowledge_modality_pixels = bool(tiff.read(band, window=window, masked=True).count() > 0)
 
         self.segment_button.setEnabled(text != 'Select...' and (self.segmentation_prompt_point is not None or (self.domain_knowledge_yes.isChecked() and patch_has_valid_domain_knowledge_modality_pixels)))
 
