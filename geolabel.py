@@ -153,7 +153,23 @@ class GeoLABEL:
         self.project_folder = self.project.readEntry('GeoLABEL', 'project_folder', '')[0] if self.is_open_project else None # returns the saved project folder path from the project settings, or an empty string if no folder has been saved
         self.signals_connected = False
         self.mode = None
-        self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 20px; }' # defines the style for section headers
+        self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 25px; }' # defines the style for section headers
+        # self.box_style = """
+        #     QGroupBox {
+        #         border: none;
+        #         font-weight: bold;
+        #         background-color: rgba(240, 240, 240, 0.8);
+        #         border-radius: 4px;
+        #         margin-top: 25px;
+        #     }
+        #     QGroupBox::title {
+        #         subcontrol-origin: margin;
+        #         subcontrol-position: top left;
+        #         left: 0;
+        #         padding: 0;
+        #         background-color: transparent;
+        #     }
+        # """
         self.button_style = "QPushButton { border: none; border-radius: 4px; padding: 6px 12px; background-color: #ffccf9 } QPushButton:hover { background-color: #faa2f4; } QPushButton:disabled { padding: 6px 12px; background-color: #ffccf9; }"
         self.dropdown_style = """
             QComboBox { 
@@ -568,6 +584,11 @@ class GeoLABEL:
         self.progress_label = QLabel('')
         self.progress_label.setVisible(False)
 
+        ## ADVANCE LABEL ##
+        self.advance_label = QLabel('')
+        self.advance_label.setWordWrap(True)
+        self.advance_label.setVisible(False)
+
         ## PROGRESS BAR ##
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -620,6 +641,7 @@ class GeoLABEL:
         labeling_layout.addWidget(self.labeling_instructions_label)
         labeling_layout.addWidget(self.progress_label)
         labeling_layout.addWidget(self.progress_bar)
+        labeling_layout.addWidget(self.advance_label)
         labeling_layout.addWidget(self.patch_table)
         labeling_layout.addWidget(self.segmentation_container)
         labeling_layout.addWidget(self.classify_button)
@@ -659,6 +681,24 @@ class GeoLABEL:
     def _sync_action_state(self, visible):
         if self.icon:
             self.icon.setChecked(visible)
+
+    def _update_advance_label(self):
+        focused_patch_id = QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id')
+
+        if focused_patch_id is None or not self.patch_table.isVisible():
+            self.advance_label.setVisible(False)
+            return
+
+        patch_id = int(focused_patch_id)
+        label = self.patch_labels[patch_id]
+
+        if label == -1:
+            self.advance_label.setVisible(False)
+        elif label in [0, 1]:
+            self.advance_label.setText('Press Enter to advance')
+            self.advance_label.setVisible(True)
+        else:
+            self.advance_label.setVisible(False)
 
     def _on_enter(self):
         if self.patch_table.isVisible():
@@ -2226,6 +2266,7 @@ class GeoLABEL:
         self.classify_button.setVisible(False)
         self.segmentation_container.setVisible(False)
         self.advance_shortcut.setEnabled(False)
+        self.advance_label.setVisible(False)
 
     def _on_mode_changed(self, text):
         if self.mode == 'Local':
@@ -2737,6 +2778,8 @@ class GeoLABEL:
         if label_value == 1:
             self._show_segmentation_container(patch_id)
 
+        self._update_advance_label()
+
     def _show_segmentation_container(self, patch_id):
         site = self._get_site_for_patch(patch_id)
         self.segmentation_container.setVisible(True)
@@ -2750,6 +2793,7 @@ class GeoLABEL:
         self.segmentation_modality_dropdown.blockSignals(False)
         self.segmentation_prompt_point = None
         self._activate_segmentation_prompt_tool()
+        self._update_advance_label()
 
     def _on_segmentation_modality_changed(self, text):
         patch_has_valid_domain_knowledge_modality_pixels = False
@@ -2768,6 +2812,7 @@ class GeoLABEL:
 
     def _advance_to_next_patch(self):
         self.segmentation_container.setVisible(False)
+        self._update_advance_label()
         self.current_segmentation_patch_id = None
         self.segmentation_prompt_point = None
         self._deactivate_segmentation_prompt_tool()
@@ -2791,6 +2836,7 @@ class GeoLABEL:
                             QgsExpressionContextUtils.setProjectVariable(self.project, 'modality_performance', json.dumps(self.modality_performance)) # saves the modality performance to the project settings to preserve state across sessions
                             QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL', Qgis.Info)
                             self.progress_bar.setFormat('Training model: %p%')
+                            self.progress_bar.setValue(0)
                             self.progress_bar.setVisible(True)
                             QApplication.processEvents()
                         elif 'epoch' in data:
@@ -2866,6 +2912,8 @@ class GeoLABEL:
 
         if self.patch_labels[patch_id] == 1:
             self._show_segmentation_container(patch_id)
+        else:
+            self._update_advance_label()
 
     def _select_editor(self):
         editor = self.patch_table.viewport().findChild(QLineEdit)
@@ -3136,6 +3184,7 @@ class GeoLABEL:
                     QgsExpressionContextUtils.setProjectVariable(self.project, 'modality_performance', json.dumps(self.modality_performance)) # saves the modality performance to the project settings to preserve state across sessions
                     QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL', Qgis.Info)
                     self.progress_bar.setFormat('Training model: %p%')
+                    self.progress_bar.setValue(0)
                     self.progress_bar.setVisible(True)
                     QApplication.processEvents()
                 elif 'epoch' in data:
