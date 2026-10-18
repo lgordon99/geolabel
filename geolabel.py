@@ -477,11 +477,6 @@ class GeoLABEL:
         mode_header_layout.addWidget(self.mode_dropdown)
         mode_header_layout.addStretch()
 
-        self.docker_missing_label = QLabel('<a href="https://docs.docker.com/desktop/">Install Docker</a>.')
-        self.docker_missing_label.setOpenExternalLinks(True)
-        self.docker_missing_label.setWordWrap(True)
-        self.docker_missing_label.setVisible(False)
-
         self.remote_container = QWidget()
         remote_container_layout = QVBoxLayout(self.remote_container)
         remote_container_layout.setContentsMargins(0, 0, 0, 0)
@@ -521,6 +516,8 @@ class GeoLABEL:
         self.login_button.setVisible(False)
 
         self.setup_status_label = QLabel('')
+        self.setup_status_label.setWordWrap(True)
+        self.setup_status_label.setOpenExternalLinks(True)
         self.setup_status_label.setVisible(False)
 
         self.setup_progress_bar = QProgressBar()
@@ -537,7 +534,6 @@ class GeoLABEL:
         remote_container_layout.addStretch()
 
         mode_layout.addLayout(mode_header_layout)
-        mode_layout.addWidget(self.docker_missing_label)
         mode_layout.addWidget(self.remote_container)
 
         self.mode_container.setVisible(False)
@@ -2529,19 +2525,28 @@ class GeoLABEL:
         except Exception:
             return False
 
-    def _check_docker_running(self):
-        result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True)
+    def _check_docker_running(self, retry=True):
+        try:
+            result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True, timeout=15, env=self._docker_env())
+        except Exception as e:
+            return False, f'{type(e).__name__}: {e}'
 
-        if result.returncode != 0:
-            if sys.platform == 'darwin':
-                subprocess.run(['open', '-a', 'Docker'])
-            elif sys.platform == 'win32':
-                subprocess.Popen([os.path.expandvars(r'%ProgramFiles%\Docker\Docker\Docker Desktop.exe')], close_fds=True)
-            else:
-                QgsMessageLog.logMessage('Docker is not running. Start Docker and try again.', 'GeoLABEL', Qgis.Warning)
+        if result.returncode == 0:
+            return True, ''
+        elif not retry:
+            return False, result.stderr.strip() or result.stdout.strip()
 
-            time.sleep(1)
-            self._check_docker_running()
+        if sys.platform == 'darwin':
+            subprocess.run(['open', '-a', 'Docker'])
+        elif sys.platform == 'win32':
+            subprocess.Popen([os.path.expandvars(r'%ProgramFiles%\Docker\Docker\Docker Desktop.exe')], close_fds=True)
+        else:
+            QgsMessageLog.logMessage('Docker is not running. Start Docker and try again.', 'GeoLABEL', Qgis.Warning)
+
+        time.sleep(1)
+        QApplication.processEvents()
+
+        return self._check_docker_running(retry=False)
 
     def _docker_env(self):
         env = os.environ.copy()
@@ -2551,10 +2556,8 @@ class GeoLABEL:
         if sys.platform == 'darwin':
             candidates.append('/Applications/Docker.app/Contents/Resources/bin')
         elif sys.platform == 'win32':
-            candidates.extend([
-                os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources\bin'),
-                os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources')
-            ])
+            candidates.extend([os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources\bin'),
+                               os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources')])
         else:
             # Linux: docker usually already on PATH; Desktop / rootless extras if present
             candidates.extend([os.path.expanduser('~/.docker/bin'), '/usr/bin'])
