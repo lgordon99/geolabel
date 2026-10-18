@@ -78,6 +78,35 @@ light_blue = QColor(200, 200, 255)
 no_sites_text = '🗺️ Create a layer group for each site and add the corresponding TIFF(s).'
 roi_prompt = 'Select a site if you want to draw a region of interest'
 
+def _resolve_docker_path():
+    found = shutil.which('docker')
+
+    if found:
+        return found
+
+    if sys.platform == 'darwin':
+        mac = '/Applications/Docker.app/Contents/Resources/bin/docker'
+
+        if os.path.isfile(mac):
+            return mac
+    elif sys.platform == 'win32':
+        for candidate in (
+            os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources\bin\docker.exe'),
+            os.path.expandvars(r'%ProgramFiles%\Docker\Docker\resources\docker.exe')
+        ):
+            if os.path.isfile(candidate):
+                return candidate
+    else:
+        for candidate in (
+            '/usr/bin/docker',
+            '/usr/local/bin/docker',
+            os.path.expanduser('~/.docker/bin/docker'),
+        ):
+            if os.path.isfile(candidate):
+                return candidate
+
+    return None # returns None if the docker executable is not found
+
 class FocusLineEdit(QLineEdit):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -158,7 +187,7 @@ class GeoLABEL:
         }"""
         self.is_unloaded = False
         self._replacing_tiffs = False
-        self.docker_path = 'docker' if shutil.which('docker') else '/Applications/Docker.app/Contents/Resources/bin/docker' # adds compatibility for macOS
+        self.docker_path = _resolve_docker_path() # resolves the path to the docker executable
 
     def initGui(self): # called when the plugin is loaded
         # Remove any leftover actions/docks from previous instances
@@ -448,6 +477,11 @@ class GeoLABEL:
         mode_header_layout.addWidget(self.mode_dropdown)
         mode_header_layout.addStretch()
 
+        self.docker_missing_label = QLabel('<a href="https://docs.docker.com/desktop/">Install Docker</a>.')
+        self.docker_missing_label.setOpenExternalLinks(True)
+        self.docker_missing_label.setWordWrap(True)
+        self.docker_missing_label.setVisible(False)
+
         self.remote_container = QWidget()
         remote_container_layout = QVBoxLayout(self.remote_container)
         remote_container_layout.setContentsMargins(0, 0, 0, 0)
@@ -503,6 +537,7 @@ class GeoLABEL:
         remote_container_layout.addStretch()
 
         mode_layout.addLayout(mode_header_layout)
+        mode_layout.addWidget(self.docker_missing_label)
         mode_layout.addWidget(self.remote_container)
 
         self.mode_container.setVisible(False)
@@ -2212,16 +2247,26 @@ class GeoLABEL:
             self.mode = text
             self._reset_labeling_ui_for_mode_switch()
 
+            if text == 'Docker':
+                self.docker_missing_label.setVisible(self.docker_path is None)
+            else:
+                self.docker_missing_label.setVisible(False)
+
             if text == 'Remote':
                 self.remote_container.setVisible(True)
                 self.labeling_section.setVisible(False)
             else:
                 self.remote_container.setVisible(False)
-                self.labeling_section.setVisible(True)
+
+                if text == 'Docker':
+                    self.labeling_section.setVisible(self.docker_path is not None)
+                else:
+                    self.labeling_section.setVisible(True)
         else:
             self.mode = None
             self.remote_container.setVisible(False)
             self.labeling_section.setVisible(False)
+            self.docker_missing_label.setVisible(False)
 
         QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', self.mode)
 
