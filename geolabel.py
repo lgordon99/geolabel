@@ -2703,6 +2703,7 @@ class GeoLABEL:
                 unlabeled_patch_ranks = [self.site_patch_layers[self._get_site_for_patch(patch_id)].getFeature(self.patch_id_to_fid[patch_id])['rank'] for patch_id in unlabeled_patch_ids]
                 post_dict['unlabeled_patch_ranks'] = unlabeled_patch_ranks
 
+            self.advance_label.setVisible(False)
             response = requests.post(f'http://localhost:8000/get_batch', json=post_dict, stream=True)
 
             for line in response.iter_lines():
@@ -2810,7 +2811,7 @@ class GeoLABEL:
 
     def _advance_to_next_patch(self):
         self.segmentation_container.setVisible(False)
-        self._update_advance_label()
+        self.advance_label.setVisible(False)
         self.current_segmentation_patch_id = None
         self.segmentation_prompt_point = None
         self._deactivate_segmentation_prompt_tool()
@@ -2820,6 +2821,7 @@ class GeoLABEL:
             self._focus_patch(self.current_batch_patch_ids[self.current_idx_in_batch])
         elif self.current_batch_patch_ids:
             if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
+                self.advance_label.setVisible(False)
                 response = requests.post(f'http://localhost:8000/train',
                                          json={'patch_labels': self.patch_labels,
                                                'current_batch_patch_ids': self.current_batch_patch_ids},
@@ -3181,6 +3183,7 @@ class GeoLABEL:
                     self.modality_performance = data['modality_performance']
                     QgsExpressionContextUtils.setProjectVariable(self.project, 'modality_performance', json.dumps(self.modality_performance)) # saves the modality performance to the project settings to preserve state across sessions
                     QgsMessageLog.logMessage(f'Modality weights: {data["modality_weights"]}', 'GeoLABEL', Qgis.Info)
+                    self.advance_label.setVisible(False)
                     self.progress_bar.setFormat('Training model: %p%')
                     self.progress_bar.setValue(0)
                     self.progress_bar.setVisible(True)
