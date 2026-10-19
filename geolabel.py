@@ -3129,7 +3129,7 @@ class GeoLABEL:
         root_rule.appendChild(gray_rule)
 
         # Focused unlabeled patch as child of gray (hidden from top-level legend)
-        focused_gray_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.magenta, 1))
+        focused_gray_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.GlobalColor.magenta, 1))
         focused_gray_rule.setFilterExpression('"label" = -1 AND "patch_id" = @focused_patch_id')
         focused_gray_rule.setLabel('Focused')
         gray_rule.appendChild(focused_gray_rule)
