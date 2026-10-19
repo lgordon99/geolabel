@@ -1476,7 +1476,7 @@ class GeoLABEL:
         return container
 
     def _on_band_checkbox_changed(self, site, tiff_source, band, state):
-        if state == Qt.Checked:
+        if state == Qt.CheckState.Checked:
             self.metadata[site]['tiffs'][tiff_source]['selected_bands'].append(band)
         else:
             self.metadata[site]['tiffs'][tiff_source]['selected_bands'].remove(band)
