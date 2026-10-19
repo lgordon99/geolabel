@@ -277,38 +277,13 @@ async def segment(request: Request):
         else:
             image = np.array(image.convert('RGB'))
 
-        print(f'[segment] dtype={image.dtype} shape={image.shape} min={image.min()} max={image.max()} mean={image.mean():.1f} point={point.tolist()}')
-        # What SAM actually sees (compare to your QGIS debug PNG)
-        Image.fromarray(image).save('/tmp/sam_received.png')
-        debug = Image.fromarray(image)
-        draw = ImageDraw.Draw(debug)
-        x, y = float(point[0, 0]), float(point[0, 1])
-        r = 6
-        draw.ellipse((x - r, y - r, x + r, y + r), outline=(255, 0, 255), width=2)
-        draw.line((x - r - 2, y, x + r + 2, y), fill=(255, 0, 255), width=2)
-        draw.line((x, y - r - 2, x, y + r + 2), fill=(255, 0, 255), width=2)
-        debug.save('/tmp/sam_received_with_point.png')
-        # END OF DEBUG
+        print(f'Segment: dtype={image.dtype} shape={image.shape} min={image.min()} max={image.max()} mean={image.mean():.1f} point={point.tolist()}')
 
         with torch.inference_mode():
             sam2_segmenter.set_image(image)
             masks, scores, _ = sam2_segmenter.predict(point_coords=point, point_labels=np.array([1]), multimask_output=False)
 
         mask = masks[0].astype(bool)
-
-        # Overlay mask + prompt on the image SAM used
-        overlay = image.astype(np.float32).copy()
-        color = np.array([255, 0, 255], dtype=np.float32)  # magenta
-        alpha = 0.45
-        overlay[mask] = (1.0 - alpha) * overlay[mask] + alpha * color
-        debug = Image.fromarray(overlay.astype(np.uint8))
-        draw = ImageDraw.Draw(debug)
-        x, y = float(point[0, 0]), float(point[0, 1])
-        r = 6
-        draw.ellipse((x - r, y - r, x + r, y + r), outline=(0, 255, 255), width=2)
-        draw.line((x - r - 2, y, x + r + 2, y), fill=(0, 255, 255), width=2)
-        draw.line((x, y - r - 2, x, y + r + 2), fill=(0, 255, 255), width=2)
-        debug.save('/tmp/sam_received_with_mask.png')
 
         polygons, n = ndimage.label(mask)
         mask = polygons == polygons[int(round(point[0, 1])), int(round(point[0, 0]))]
