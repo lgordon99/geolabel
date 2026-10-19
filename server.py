@@ -159,25 +159,15 @@ def _get_subprocess_kwargs():
 def _get_clean_env():
     env = os.environ.copy() # copies the current environment
 
-    # remove QGIS/venv environment variables that would hijack the Python interpreter
-    for var in ('PYTHONPATH',
-                'PYTHONHOME',
-                'VIRTUAL_ENV',
-                'QGIS_PREFIX_PATH',
-                'QGIS_PLUGINPATH',
-                'SSL_CERT_DIR',
-                'SSL_CERT_FILE',
-                'CURL_CA_BUNDLE',
-                'REQUESTS_CA_BUNDLE',
-                'GDAL_DATA',
-                'PROJ_LIB'):
+    # removes QGIS/venv environment variables that would hijack the Python interpreter
+    for var in list(env):
+        if var.upper().startswith('PYTHON'):
             env.pop(var, None)
 
+    for var in ('VIRTUAL_ENV', 'QGIS_PREFIX_PATH', 'QGIS_PLUGINPATH', 'GDAL_DATA', 'PROJ_LIB', 'PROJ_DATA'):
+        env.pop(var, None)
+
     env['PYTHONIOENCODING'] = 'utf-8' # ensures correct encoding for Python
-    path_parts = [p for p in env.get('PATH', '').split(os.pathsep) if p]
-    path_parts = [p for p in path_parts if 'qgis' not in p.replace('\\', '/').lower()]
-    extras = [os.path.dirname(STANDALONE_PYTHON_EXECUTABLE_PATH), UV_DIR]
-    env['PATH'] = os.pathsep.join(extras + path_parts)
 
     return env
 
