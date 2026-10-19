@@ -443,7 +443,7 @@ class GeoLABEL:
 
         self.patch_size_input = FocusLineEdit('')
         self.patch_size_input.setFixedWidth(40)
-        self.patch_size_input.setFocusPolicy(Qt.StrongFocus)
+        self.patch_size_input.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.patchify_button = QPushButton('Patchify')
         self.patchify_button.setStyleSheet(self.button_style)
