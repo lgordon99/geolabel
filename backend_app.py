@@ -260,58 +260,66 @@ async def classify(request: Request):
 
 @app.post('/segment')
 async def segment(request: Request):
-    global sam2_segmenter
+    try:
+        global sam2_segmenter
 
-    if sam2_segmenter is None:
-        sam2_segmenter = SAM2ImagePredictor.from_pretrained('facebook/sam2-hiera-tiny', device=str(DEVICE))
+        if sam2_segmenter is None:
+            sam2_segmenter = SAM2ImagePredictor.from_pretrained('facebook/sam2-hiera-tiny', device=str(DEVICE))
 
-    data = await request.json()
-    image = Image.open(BytesIO(base64.b64decode(data['image'])))
-    point = np.array([data['point']], dtype=np.float32) # [x, y]
+        data = await request.json()
+        image = Image.open(BytesIO(base64.b64decode(data['image'])))
+        point = np.array([data['point']], dtype=np.float32) # [x, y]
 
-    if image.mode == 'L':
-        normalized = np.array(image, dtype=np.uint8).astype(np.float32) / 255
-        rgba = cm.turbo(normalized)
-        image = (rgba[..., :3] * 255).astype(np.uint8)
-    else:
-        image = np.array(image.convert('RGB'))
+        if image.mode == 'L':
+            normalized = np.array(image, dtype=np.uint8).astype(np.float32) / 255
+            rgba = cm.turbo(normalized)
+            image = (rgba[..., :3] * 255).astype(np.uint8)
+        else:
+            image = np.array(image.convert('RGB'))
 
-    print(f'[segment] dtype={image.dtype} shape={image.shape} min={image.min()} max={image.max()} mean={image.mean():.1f} point={point.tolist()}')
-    # What SAM actually sees (compare to your QGIS debug PNG)
-    Image.fromarray(image).save('/tmp/sam_received.png')
-    debug = Image.fromarray(image)
-    draw = ImageDraw.Draw(debug)
-    x, y = float(point[0, 0]), float(point[0, 1])
-    r = 6
-    draw.ellipse((x - r, y - r, x + r, y + r), outline=(255, 0, 255), width=2)
-    draw.line((x - r - 2, y, x + r + 2, y), fill=(255, 0, 255), width=2)
-    draw.line((x, y - r - 2, x, y + r + 2), fill=(255, 0, 255), width=2)
-    debug.save('/tmp/sam_received_with_point.png')
-    # END OF DEBUG
+        print(f'[segment] dtype={image.dtype} shape={image.shape} min={image.min()} max={image.max()} mean={image.mean():.1f} point={point.tolist()}')
+        # What SAM actually sees (compare to your QGIS debug PNG)
+        Image.fromarray(image).save('/tmp/sam_received.png')
+        debug = Image.fromarray(image)
+        draw = ImageDraw.Draw(debug)
+        x, y = float(point[0, 0]), float(point[0, 1])
+        r = 6
+        draw.ellipse((x - r, y - r, x + r, y + r), outline=(255, 0, 255), width=2)
+        draw.line((x - r - 2, y, x + r + 2, y), fill=(255, 0, 255), width=2)
+        draw.line((x, y - r - 2, x, y + r + 2), fill=(255, 0, 255), width=2)
+        debug.save('/tmp/sam_received_with_point.png')
+        # END OF DEBUG
 
-    with torch.inference_mode():
-        sam2_segmenter.set_image(image)
-        masks, scores, _ = sam2_segmenter.predict(point_coords=point, point_labels=np.array([1]), multimask_output=False)
+        with torch.inference_mode():
+            sam2_segmenter.set_image(image)
+            masks, scores, _ = sam2_segmenter.predict(point_coords=point, point_labels=np.array([1]), multimask_output=False)
 
-    mask = masks[0].astype(bool)
+        mask = masks[0].astype(bool)
 
-    # Overlay mask + prompt on the image SAM used
-    overlay = image.astype(np.float32).copy()
-    color = np.array([255, 0, 255], dtype=np.float32)  # magenta
-    alpha = 0.45
-    overlay[mask] = (1.0 - alpha) * overlay[mask] + alpha * color
-    debug = Image.fromarray(overlay.astype(np.uint8))
-    draw = ImageDraw.Draw(debug)
-    x, y = float(point[0, 0]), float(point[0, 1])
-    r = 6
-    draw.ellipse((x - r, y - r, x + r, y + r), outline=(0, 255, 255), width=2)
-    draw.line((x - r - 2, y, x + r + 2, y), fill=(0, 255, 255), width=2)
-    draw.line((x, y - r - 2, x, y + r + 2), fill=(0, 255, 255), width=2)
-    debug.save('/tmp/sam_received_with_mask.png')
+        # Overlay mask + prompt on the image SAM used
+        overlay = image.astype(np.float32).copy()
+        color = np.array([255, 0, 255], dtype=np.float32)  # magenta
+        alpha = 0.45
+        overlay[mask] = (1.0 - alpha) * overlay[mask] + alpha * color
+        debug = Image.fromarray(overlay.astype(np.uint8))
+        draw = ImageDraw.Draw(debug)
+        x, y = float(point[0, 0]), float(point[0, 1])
+        r = 6
+        draw.ellipse((x - r, y - r, x + r, y + r), outline=(0, 255, 255), width=2)
+        draw.line((x - r - 2, y, x + r + 2, y), fill=(0, 255, 255), width=2)
+        draw.line((x, y - r - 2, x, y + r + 2), fill=(0, 255, 255), width=2)
+        debug.save('/tmp/sam_received_with_mask.png')
 
-    polygons, n = ndimage.label(mask)
-    mask = polygons == polygons[int(round(point[0, 1])), int(round(point[0, 0]))]
-    mask = binary_fill_holes(mask)
-    polygon = next(geometry for geometry, value in features.shapes(mask.astype(np.uint8), mask=mask) if value == 1)
+        polygons, n = ndimage.label(mask)
+        mask = polygons == polygons[int(round(point[0, 1])), int(round(point[0, 0]))]
+        mask = binary_fill_holes(mask)
+        polygon = next(geometry for geometry, value in features.shapes(mask.astype(np.uint8), mask=mask) if value == 1)
 
-    return {'polygon': polygon, 'score': scores[0].item()}
+        return {'polygon': polygon, 'score': scores[0].item()}
+    except Exception as e:
+        traceback.print_exc()
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            status_code=500,
+            content={'detail': f'{type(e).__name__}: {e}', 'traceback': traceback.format_exc()},
+        )
