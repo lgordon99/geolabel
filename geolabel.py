@@ -2520,6 +2520,10 @@ class GeoLABEL:
         use_setup_ui = not self.labeling_section.isVisible()
         status_label = self.setup_status_label if use_setup_ui else self.progress_label
         progress_bar = self.setup_progress_bar if use_setup_ui else self.progress_bar
+        label = 'SSH gateway' if server_type == 'ssh' else 'backend'
+        status_label.setText(f'Starting the {label}...')
+        status_label.setVisible(True)
+        QApplication.processEvents()
 
         ready, status_msg = server.get_venv_status(server_type)
 
@@ -2547,10 +2551,6 @@ class GeoLABEL:
                 QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Critical)
                 return False
 
-        label = 'SSH gateway' if server_type == 'ssh' else 'backend'
-        status_label.setText(f'Starting the {label}...')
-        status_label.setVisible(True)
-        QApplication.processEvents()
         ok, msg = server.start_server(server_type)
 
         if not ok:
@@ -3073,7 +3073,12 @@ class GeoLABEL:
         # debug_path = os.path.join(self.project_folder, site, f'sam_debug_patch{self.current_segmentation_patch_id}.png')
         # self._save_sam_debug_png(rgb, col, row, debug_path)
         response = requests.post('http://localhost:8000/segment',
-                                 json={'image': image_base64, 'point': point}, timeout=120)
+                                 json={'image': image_base64, 'point': point},
+                                 timeout=120)
+
+        if not response.ok:
+            QgsMessageLog.logMessage(f'/segment {response.status_code}: {response.text}', 'GeoLABEL', Qgis.Critical)
+
         response.raise_for_status()
         result = response.json()
         polygon = result['polygon']
