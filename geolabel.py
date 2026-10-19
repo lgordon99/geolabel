@@ -124,7 +124,7 @@ class FocusLineEdit(QLineEdit):
         window.raise_() # brings the window to the front
         window.activateWindow() # activates the window
 
-        self.setFocus(Qt.MouseFocusReason) # sets the focus to the window
+        self.setFocus(Qt.FocusReason.MouseFocusReason) # sets the focus to the window
 
 class _ResizeFilter(QObject):
     def __init__(self, on_resize):
