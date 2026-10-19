@@ -68,10 +68,14 @@ import rasterio.features
 import rasterio.mask
 import requests
 import shutil
-import sip
 import subprocess
 import sys
 import time
+
+try:
+    from qgis.PyQt import sip
+except ImportError:
+    import sip
 
 light_red = QColor(255, 200, 200)
 light_blue = QColor(200, 200, 255)
