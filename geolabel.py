@@ -374,7 +374,7 @@ class GeoLABEL:
         self.sites_dropdown = QComboBox()
         self.sites_dropdown.setStyleSheet(self.dropdown_style)
         self.sites_dropdown.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.sites_dropdown.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.sites_dropdown.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.sites_dropdown.currentTextChanged.connect(self._on_site_selected)
 
         roi_done_button = QPushButton('Crop TIFFs to ROIs')
