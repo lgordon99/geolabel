@@ -1446,8 +1446,8 @@ class GeoLABEL:
         if row_count > 0:
             self.metadata[site]['table'].resizeRowsToContents()
             self.metadata[site]['table'].resizeColumnsToContents()
-            self.metadata[site]['table'].setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            self.metadata[site]['table'].setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.metadata[site]['table'].setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.metadata[site]['table'].setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.metadata[site]['table'].setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
             table_width = self.metadata[site]['table'].verticalHeader().width() + self.metadata[site]['table'].horizontalHeader().length() + 2 * self.metadata[site]['table'].frameWidth()
