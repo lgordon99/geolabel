@@ -285,7 +285,7 @@ class GeoLABEL:
         self.sites_label = QLabel('🗺️ 0 sites')
         self.add_site_button = QPushButton('+')
         self.add_site_button.setFixedSize(24, 24)
-        self.add_site_button.setCursor(Qt.PointingHandCursor)
+        self.add_site_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_site_button.setStyleSheet(self.plus_button_style)
         self.add_site_button.clicked.connect(self._show_site_input)
 
@@ -323,7 +323,7 @@ class GeoLABEL:
 
         self.add_modality_button = QPushButton('+')
         self.add_modality_button.setFixedSize(24, 24)
-        self.add_modality_button.setCursor(Qt.PointingHandCursor)
+        self.add_modality_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_modality_button.setStyleSheet(self.plus_button_style)
         self.add_modality_button.clicked.connect(self._show_modality_input)
 
@@ -664,7 +664,7 @@ class GeoLABEL:
         layout.addStretch(1) # adds a stretchable space at the bottom of the layout to push the content to the top
 
         for button in container.findChildren(QPushButton):
-            button.setCursor(Qt.PointingHandCursor)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         # EVENTS
         if self.is_open_project:
@@ -1027,12 +1027,12 @@ class GeoLABEL:
 
         modality_label = QLabel(modality)
         modality_label.setStyleSheet("border: none; background: transparent; font-weight: 500;")
-        modality_label.setCursor(Qt.PointingHandCursor)
+        modality_label.setCursor(Qt.CursorShape.PointingHandCursor)
         modality_label.mousePressEvent = lambda e, modality=modality: self._edit_modality(modality)
 
         remove_modality_button = QPushButton('×')
         remove_modality_button.setFixedSize(18, 18)
-        remove_modality_button.setCursor(Qt.PointingHandCursor)
+        remove_modality_button.setCursor(Qt.CursorShape.PointingHandCursor)
         remove_modality_button.setStyleSheet("""
             QPushButton { 
                 border: none; 
