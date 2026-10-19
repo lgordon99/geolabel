@@ -605,7 +605,7 @@ class GeoLABEL:
         self.patch_table.setColumnCount(2)
         self.patch_table.setHorizontalHeaderLabels(['Patch ID', 'Label'])
         self.patch_table.verticalHeader().setVisible(False) # hides the vertical header (row numbers) of the table
-        self.patch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents) # resizes the columns to fit their content
+        self.patch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents) # resizes the columns to fit their content
         self.patch_table.horizontalHeader().setStretchLastSection(False) # prevents the second column (label) from stretching to fill the remaining space
         self.patch_table.setVisible(False)
         self.patch_table.itemChanged.connect(self._on_patch_label_changed)
