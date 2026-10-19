@@ -610,7 +610,7 @@ class GeoLABEL:
         self.patch_table.setVisible(False)
         self.patch_table.itemChanged.connect(self._on_patch_label_changed)
         self.patch_table.itemClicked.connect(self._on_patch_cell_clicked)
-        self.advance_shortcut = QShortcut(QKeySequence(Qt.Key_Return), self.panel)
+        self.advance_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), self.panel)
         self.advance_shortcut.setContext(Qt.ApplicationShortcut)  # works even when map has focus
         self.advance_shortcut.activated.connect(self._on_enter)
         self.advance_shortcut.setEnabled(False)  # enable only while labeling
