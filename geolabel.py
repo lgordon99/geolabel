@@ -708,7 +708,7 @@ class GeoLABEL:
         if self.patch_table.isVisible():
             segmentation_container_visible = self.segmentation_container.isVisible()
 
-            if self.patch_table.state() == QAbstractItemView.EditingState:
+            if self.patch_table.state() == QAbstractItemView.State.EditingState:
                 editor = QApplication.focusWidget()
 
                 if isinstance(editor, QLineEdit):
