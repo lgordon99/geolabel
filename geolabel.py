@@ -2576,6 +2576,9 @@ class GeoLABEL:
             return False
 
     def _check_docker_running(self, retry=True):
+        if not self.docker_path:
+            return False, 'Install <a href="https://docs.docker.com/desktop/">Docker</a>.'
+
         try:
             result = subprocess.run([self.docker_path, 'ps'], capture_output=True, text=True, timeout=15, env=self._docker_env())
         except Exception as e:
