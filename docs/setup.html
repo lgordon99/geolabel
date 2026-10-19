@@ -72,8 +72,9 @@ ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/.local/share/QGIS/QGIS3/profiles/default/p
               </div>
               <div class="os-block">
                 <h4>Windows</h4>
-                <pre class="code-block"><code>New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
-New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "&lt;PATH_TO_GEOLABEL&gt;"</code></pre>
+                <pre class="code-block"><code>$qgisDir = if (Test-Path "$env:APPDATA\QGIS\QGIS4") { "QGIS4" } else { "QGIS3" }
+New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\$qgisDir\profiles\default\python\plugins"
+New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\$qgisDir\profiles\default\python\plugins\geolabel" -Target "&lt;PATH_TO_GEOLABEL&gt;"</code></pre>
               </div>
             </div>
           </li>

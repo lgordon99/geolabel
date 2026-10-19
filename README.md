@@ -27,10 +27,11 @@ mkdir -p "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins"
 ln -s <PATH_TO_GEOLABEL> "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/geolabel"
 ```
 
-**Windows** (PowerShell; adjust username/profile if needed)
+**Windows** (PowerShell; uses QGIS4 if present, otherwise QGIS3)
 ```powershell
-New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
-New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\geolabel" -Target "<PATH_TO_GEOLABEL>"
+$qgisDir = if (Test-Path "$env:APPDATA\QGIS\QGIS4") { "QGIS4" } else { "QGIS3" }
+New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\$qgisDir\profiles\default\python\plugins"
+New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\$qgisDir\profiles\default\python\plugins\geolabel" -Target "<PATH_TO_GEOLABEL>"
 ```
 
 3. In QGIS: **Plugins → Manage and Install Plugins → Installed** → enable **GeoLABEL**.
