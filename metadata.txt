@@ -1,6 +1,7 @@
 [general]
 name=GeoLABEL
 qgisMinimumVersion=3.0
+qgisMaximumVersion=4.99
 version=0.1.0
 author=Lucia Gordon
 email=luciagordon@g.harvard.edu
