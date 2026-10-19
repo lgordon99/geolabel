@@ -347,7 +347,7 @@ class GeoLABEL:
         # SITES BOX SECTION #
         self.sites_box = QGroupBox('📍 Sites') 
         self.sites_box.setStyleSheet(self.box_style)
-        self.sites_box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Maximum)
+        self.sites_box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
         sites_layout = QVBoxLayout(self.sites_box)
         sites_layout.setContentsMargins(0, 0, 0, 0)
         self.site_tables_layout = QVBoxLayout()
@@ -572,7 +572,7 @@ class GeoLABEL:
         # LABELING SECTION #
         self.labeling_section = QGroupBox('🏷️ Labeling')
         self.labeling_section.setStyleSheet(self.box_style)
-        self.labeling_section.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self.labeling_section.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Preferred)
         labeling_layout = QVBoxLayout(self.labeling_section)
 
         ## START LABELING BUTTON ##
