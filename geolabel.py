@@ -347,7 +347,7 @@ class GeoLABEL:
         # SITES BOX SECTION #
         self.sites_box = QGroupBox('📍 Sites') 
         self.sites_box.setStyleSheet(self.box_style)
-        self.sites_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
+        self.sites_box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Maximum)
         sites_layout = QVBoxLayout(self.sites_box)
         sites_layout.setContentsMargins(0, 0, 0, 0)
         self.site_tables_layout = QVBoxLayout()
@@ -363,7 +363,7 @@ class GeoLABEL:
         # SETUP SECTION #
         self.setup_box = QGroupBox('🛠️ Setup')
         self.setup_box.setStyleSheet(self.box_style)
-        self.setup_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Minimum)
+        self.setup_box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Minimum)
         self.setup_layout = QVBoxLayout(self.setup_box)
 
         ## ROI ##
@@ -373,13 +373,13 @@ class GeoLABEL:
 
         self.sites_dropdown = QComboBox()
         self.sites_dropdown.setStyleSheet(self.dropdown_style)
-        self.sites_dropdown.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.sites_dropdown.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.sites_dropdown.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.sites_dropdown.currentTextChanged.connect(self._on_site_selected)
 
         roi_done_button = QPushButton('Crop TIFFs to ROIs')
         roi_done_button.setStyleSheet(self.button_style)
-        roi_done_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        roi_done_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         roi_done_button.clicked.connect(self._on_roi_done_clicked)
 
         roi_layout.addWidget(self.sites_dropdown)
@@ -530,7 +530,7 @@ class GeoLABEL:
 
         self.login_button = QPushButton('Login')
         self.login_button.setStyleSheet(self.button_style)
-        self.login_button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.login_button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Policy.Fixed)
         self.login_button.setFixedHeight(28)
         self.login_button.clicked.connect(self._on_login_clicked)
         self.login_button.setVisible(False)
@@ -1448,7 +1448,7 @@ class GeoLABEL:
             self.metadata[site]['table'].resizeColumnsToContents()
             self.metadata[site]['table'].setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             self.metadata[site]['table'].setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            self.metadata[site]['table'].setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            self.metadata[site]['table'].setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
             table_width = self.metadata[site]['table'].verticalHeader().width() + self.metadata[site]['table'].horizontalHeader().length() + 2 * self.metadata[site]['table'].frameWidth()
             table_height = self.metadata[site]['table'].verticalHeader().length() + self.metadata[site]['table'].horizontalHeader().height() + 2 * self.metadata[site]['table'].frameWidth()
