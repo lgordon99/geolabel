@@ -29,7 +29,7 @@ import time
 import zipfile
 
 # GLOBAL VARIABLES #
-CACHE_DIR = os.environ.get('GEOLABEL_CACHE_DIR') or os.path.expanduser('~/.geolabel_runtime')
+CACHE_DIR = os.environ.get('GEOLABEL_CACHE_DIR') or os.path.expanduser(os.path.join('~', '.geolabel_runtime'))
 PYTHON_DIR = os.path.join(CACHE_DIR, 'python')
 RELEASE_TAG = '20241219' # release tag from python-build-standalone
 PYTHON_VERSION_MAJOR = sys.version_info.major
@@ -510,36 +510,6 @@ def install_dependencies(server_type, progress_callback):
             return False, f'Package install failed: {msg}'
 
         # 3) SAM2 from GitHub
-        # ok, msg = _run_uv_pip_install(
-        #     server_type,
-        #     ['--no-build-isolation', 'git+https://github.com/facebookresearch/sam2.git'],
-        #     progress_callback,
-        #     progress=90,
-        #     label='Installing SAM2...'
-        # )
-        python_path = get_venv_python_executable_path(server_type)
-
-        result = subprocess.run(
-            [
-                python_path,
-                '-c',
-                'import sys; '
-                'print("executable:", sys.executable); '
-                'print("prefix:", sys.prefix); '
-                'print("base_prefix:", sys.base_prefix); '
-                'print("path:", sys.path)'
-            ],
-            capture_output=True,
-            text=True,
-            env=_get_clean_env(),
-            **_get_subprocess_kwargs()
-        )
-
-        log(f'VENV DEBUG:\n{result.stdout}\n{result.stderr}', Qgis.Warning)
-
-        for exe in ('python', 'python3'):
-            log(f'{exe} -> {shutil.which(exe, path=_get_clean_env()["PATH"])}', Qgis.Warning)
-
         ok, msg = _run_uv_pip_install(
             server_type,
             ['--no-build-isolation', 'https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip'],
