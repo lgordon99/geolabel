@@ -3129,7 +3129,7 @@ class GeoLABEL:
         root_rule = QgsRuleBasedRenderer.Rule(None)
 
         # Gray patches (drawn first, on bottom)
-        gray_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.gray, 0))
+        gray_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.GlobalColor.gray, 0))
         gray_rule.setFilterExpression('"label" = -1 AND "prediction" IS NULL')
         gray_rule.setLabel('Unlabeled (-1)')
         root_rule.appendChild(gray_rule)
