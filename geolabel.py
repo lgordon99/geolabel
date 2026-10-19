@@ -713,7 +713,7 @@ class GeoLABEL:
 
                 if isinstance(editor, QLineEdit):
                     self.patch_table.commitData(editor)
-                    self.patch_table.closeEditor(editor, QAbstractItemDelegate.NoHint)
+                    self.patch_table.closeEditor(editor, QAbstractItemDelegate.EndEditHint.NoHint)
 
             QTimer.singleShot(0, lambda: self._enter_step(segmentation_container_visible))
 
