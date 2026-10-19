@@ -2744,7 +2744,7 @@ class GeoLABEL:
         text = item.text().strip() # retrieves the input text from the item
 
         if text not in ['-1', '0', '1']: # if the input is not a valid label value
-            last_valid = item.data(Qt.UserRole) # retrieves the last valid value input by the user
+            last_valid = item.data(Qt.ItemDataRole.UserRole) # retrieves the last valid value input by the user
             self.patch_table.blockSignals(True)  # blocks signals to prevent infinite loop when reverting to last valid value
             item.setText(str(last_valid) if last_valid is not None else '-1') # reverts to last valid value or default to '-1' for unlabeled
             self.patch_table.blockSignals(False)  # unblocks signals after reverting
@@ -2763,7 +2763,7 @@ class GeoLABEL:
         QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_labels', json.dumps(self.patch_labels))
         self.project.write() # saves the project to disk
         self.patch_table.blockSignals(True)
-        item.setData(Qt.UserRole, label_value) # stores the last valid value in UserRole data
+        item.setData(Qt.ItemDataRole.UserRole, label_value) # stores the last valid value in UserRole data
         self.patch_table.blockSignals(False)
         self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
         site = self._get_site_for_patch(patch_id) # retrieves the site for the patch
