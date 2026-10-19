@@ -2766,7 +2766,6 @@ class GeoLABEL:
 
         self.patch_labels[patch_id] = label_value # updates the patch label in the dictionary
         QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_labels', json.dumps(self.patch_labels))
-        self.project.write() # saves the project to disk
         self.patch_table.blockSignals(True)
         item.setData(Qt.ItemDataRole.UserRole, label_value) # stores the last valid value in UserRole data
         self.patch_table.blockSignals(False)
@@ -2777,6 +2776,7 @@ class GeoLABEL:
         self.site_patch_layers[site].changeAttributeValue(fid, 1, label_value)  # updates the 'label' field (index 1) of the corresponding feature in the site GeoJSON
         self.site_patch_layers[site].commitChanges()
         self.site_patch_layers[site].triggerRepaint()
+        self.project.write() # saves the project to disk
         QgsMessageLog.logMessage(f'Batch IDs: {self.current_batch_patch_ids}', 'GeoLABEL', Qgis.Info)
 
         if label_value == 1:
@@ -2950,7 +2950,7 @@ class GeoLABEL:
         h, w, _ = rgb.shape
         qimg = QImage(rgb.tobytes(), w, h, 3 * w, QImage.Format.Format_RGB888)
         buf = QBuffer()
-        buf.open(QIODevice.WriteOnly)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
         qimg.save(buf, 'PNG')
 
         return base64.b64encode(bytes(buf.data())).decode('ascii')
@@ -3037,7 +3037,7 @@ class GeoLABEL:
             h, w = gray.shape
             qimg = QImage(gray.data, w, h, w, QImage.Format.Format_Grayscale8).copy()
             buf = QBuffer()
-            buf.open(QIODevice.WriteOnly)
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
             qimg.save(buf, 'PNG')
             image_base64 = base64.b64encode(bytes(buf.data())).decode('ascii')
         else:
