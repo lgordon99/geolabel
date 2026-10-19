@@ -1001,7 +1001,7 @@ class GeoLABEL:
                                 self.metadata[site]['table'].removeCellWidget(row, 1)
                                 item = QTableWidgetItem(text)
                                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                                 self.metadata[site]['table'].setItem(row, 1, item)
                                 self.metadata[site]['table'].blockSignals(False)
 
@@ -1396,7 +1396,7 @@ class GeoLABEL:
 
             if item is not None:
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # makes all cells read-only
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)  # makes all cells read-only
 
         self._resize_site_table(site)
 
@@ -1515,7 +1515,7 @@ class GeoLABEL:
                             self.sites_fix_label.setText(f'{tiff_data["layer"].name()} does not have a defined no data value. Enter a no data value to continue. Recommended: {rec_val}.')
                             self.sites_fix_label.setVisible(True)
                             cell = self.metadata[site]['table'].item(row, 4)
-                            cell.setFlags(cell.flags() | Qt.ItemIsEditable)
+                            cell.setFlags(cell.flags() | Qt.ItemFlag.ItemIsEditable)
                             self.metadata[site]['table'].blockSignals(False)
                             QTimer.singleShot(100, lambda: (self.metadata[site]['table'].activateWindow(), self.metadata[site]['table'].setFocus(), self.metadata[site]['table'].setCurrentItem(cell)))
                             return
@@ -1554,7 +1554,7 @@ class GeoLABEL:
         tiff_layer.setDataSource(tiff_layer.source(), tiff_layer.name(), tiff_layer.providerType())
         tiff_layer.triggerRepaint()
         self.interface.mapCanvas().refresh()
-        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         table.clearSelection()
         self._check_tiffs_no_data()
         self._save_metadata()
@@ -2183,7 +2183,7 @@ class GeoLABEL:
                 label = patch['label']
                 self.patch_id_to_fid[patch_id] = patch.id() # store the mapping of patch_id to feature ID
                 id_cell = QTableWidgetItem(str(patch_id))
-                id_cell.setFlags(id_cell.flags() ^ Qt.ItemIsEditable)  # makes patch_id column read-only
+                id_cell.setFlags(id_cell.flags() ^ Qt.ItemFlag.ItemIsEditable)  # makes patch_id column read-only
                 self.patch_table.setItem(patch_id, 0, id_cell)
                 label_cell = QTableWidgetItem(str(label))
                 self.patch_table.setItem(patch_id, 1, label_cell)
