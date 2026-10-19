@@ -2988,6 +2988,14 @@ class GeoLABEL:
         ])
         mem.updateFields()
         provider.addFeatures(features)
+        group = self.root.findGroup(site)
+
+        for tree_layer in list(group.findLayers()):
+            if tree_layer.layer().name() == segmentation_layer_name:
+                self.project.removeMapLayer(tree_layer.layer().id())
+
+        if os.path.exists(segmentation_geojson_path):
+            os.remove(segmentation_geojson_path)
 
         opts = QgsVectorFileWriter.SaveVectorOptions()
         opts.driverName = 'GeoJSON'
@@ -2998,11 +3006,6 @@ class GeoLABEL:
         if err[0] != QgsVectorFileWriter.NoError:
             QgsMessageLog.logMessage(f'Segmentation write failed: {err}', 'GeoLABEL', Qgis.Info)
             return
-
-        group = self.root.findGroup(site)
-        for tree_layer in list(group.findLayers()):
-            if tree_layer.layer().name() == segmentation_layer_name:
-                group.removeLayer(tree_layer.layer())
 
         layer = QgsVectorLayer(
             f'{segmentation_geojson_path}|geometrytype=Polygon',
