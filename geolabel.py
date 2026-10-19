@@ -133,7 +133,7 @@ class _ResizeFilter(QObject):
         self._on_resize = on_resize
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Resize:
+        if event.type() == QEvent.Type.Resize:
             self._on_resize()
 
         return False
@@ -250,7 +250,7 @@ class GeoLABEL:
         container.setStyleSheet('QWidget#geolabelContainer { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #23cccf, stop: 1 #AFE1AF); }')
         scroll.setWidget(container) # sets the container widget as the main content of the scroll area
         self.panel.setWidget(scroll) # sets the container widget as the main content of the panel
-        self.interface.addDockWidget(Qt.RightDockWidgetArea, self.panel) # adds the panel to the right side of the interface
+        self.interface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
         layout = QVBoxLayout(container) # creates a vertical box layout and sets it as the layout for the container widget
         layout.setSpacing(5) # sets the spacing between widgets in the layout
 
