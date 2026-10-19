@@ -530,7 +530,7 @@ class GeoLABEL:
 
         self.login_button = QPushButton('Login')
         self.login_button.setStyleSheet(self.button_style)
-        self.login_button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Policy.Fixed)
+        self.login_button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.login_button.setFixedHeight(28)
         self.login_button.clicked.connect(self._on_login_clicked)
         self.login_button.setVisible(False)
@@ -572,7 +572,7 @@ class GeoLABEL:
         # LABELING SECTION #
         self.labeling_section = QGroupBox('🏷️ Labeling')
         self.labeling_section.setStyleSheet(self.box_style)
-        self.labeling_section.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Preferred)
+        self.labeling_section.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         labeling_layout = QVBoxLayout(self.labeling_section)
 
         ## START LABELING BUTTON ##
