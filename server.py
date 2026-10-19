@@ -178,8 +178,6 @@ def _get_clean_env():
     path_parts = [p for p in path_parts if 'qgis' not in p.replace('\\', '/').lower()]
     extras = [os.path.dirname(STANDALONE_PYTHON_EXECUTABLE_PATH), UV_DIR]
     env['PATH'] = os.pathsep.join(extras + path_parts)
-    env['UV_PYTHON'] = STANDALONE_PYTHON_EXECUTABLE_PATH
-    env['UV_SYSTEM_PYTHON'] = '0' # forces uv to use the standalone Python interpreter
 
     return env
 
@@ -529,6 +527,29 @@ def install_dependencies(server_type, progress_callback):
         #     progress=90,
         #     label='Installing SAM2...'
         # )
+        python_path = get_venv_python_executable_path(server_type)
+
+        result = subprocess.run(
+            [
+                python_path,
+                '-c',
+                'import sys; '
+                'print("executable:", sys.executable); '
+                'print("prefix:", sys.prefix); '
+                'print("base_prefix:", sys.base_prefix); '
+                'print("path:", sys.path)'
+            ],
+            capture_output=True,
+            text=True,
+            env=_get_clean_env(),
+            **_get_subprocess_kwargs()
+        )
+
+        log(f'VENV DEBUG:\n{result.stdout}\n{result.stderr}', Qgis.Warning)
+
+        for exe in ('python', 'python3'):
+            log(f'{exe} -> {shutil.which(exe, path=_get_clean_env()["PATH"])}', Qgis.Warning)
+
         ok, msg = _run_uv_pip_install(
             server_type,
             ['--no-build-isolation', 'https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip'],
