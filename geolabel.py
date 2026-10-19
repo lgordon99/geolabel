@@ -2393,7 +2393,7 @@ class GeoLABEL:
                     self.awaiting_remote_base_dir = 'default_remote_base_dir' in data
                     self.ssh_prompt_label.setText(data['prompt'])
                     self.ssh_prompt_label.setWordWrap(True)
-                    self.ssh_response_input.setEchoMode(QLineEdit.EchoMode.Normal if data['echo'] else QLineEdit.Password)
+                    self.ssh_response_input.setEchoMode(QLineEdit.EchoMode.Normal if data['echo'] else QLineEdit.EchoMode.Password)
                     self.ssh_response_input.setText(data.get('default_remote_base_dir', ''))
                     self.ssh_prompt_container.setVisible(True)
                     self.ssh_response_input.setFocus()
