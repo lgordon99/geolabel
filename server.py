@@ -439,7 +439,7 @@ def create_venv(server_type, progress_callback):
     return True, 'Virtual environment created'
 
 def _run_uv_pip_install(server_type, args, progress_callback, progress, label):
-    cmd = [UV_EXECUTABLE_PATH, 'pip', 'install', '--python', get_venv_python_executable_path(server_type), *args]
+    cmd = [UV_EXECUTABLE_PATH, 'pip', 'install', '--compile-bytecode', '--python', get_venv_python_executable_path(server_type), *args]
     log(f'Running {" ".join(cmd)}', Qgis.Info)
     progress_callback(progress, label)
     result = subprocess.run(
@@ -566,7 +566,7 @@ def verify_venv_packages(server_type):
         [get_venv_python_executable_path(server_type), '-c', code],
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=600,
         env=_get_clean_env(),
         **_get_subprocess_kwargs()
     )
