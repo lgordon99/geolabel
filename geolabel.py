@@ -1617,7 +1617,7 @@ class GeoLABEL:
             self.project.addMapLayer(layer, False)
             group.insertLayer(0, layer)
             symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.PolygonGeometry)
-            symbol.setColor(Qt.transparent)
+            symbol.setColor(Qt.GlobalColor.transparent)
             symbol_layer = symbol.symbolLayer(0)
             symbol_layer.setStrokeWidth(0.8)
             layer.renderer().setSymbol(symbol)
@@ -1838,7 +1838,6 @@ class GeoLABEL:
                 try:
                     os.replace(tmp_path, path)
                     error = None
-                    QgsMessageLog.logMessage(f'Replaced {os.path.basename(path)} with cropped and padded TIFF...', 'GeoLABEL', Qgis.Info)
                     break
                 except PermissionError as e:
                     error = e
@@ -1847,8 +1846,6 @@ class GeoLABEL:
 
             if error and os.path.exists(tmp_path):
                 os.remove(tmp_path)
-
-            QgsMessageLog.logMessage(f'Adding new layer {os.path.basename(path)} to project...', 'GeoLABEL', Qgis.Info)
 
             new_layer = QgsRasterLayer(path, layer_name, 'gdal')
 
@@ -1989,9 +1986,6 @@ class GeoLABEL:
                             if rows_written != self.setup_progress_bar.value():
                                 self.setup_progress_bar.setValue(rows_written)
                                 QApplication.processEvents()
-
-                QgsMessageLog.logMessage(f'Replacing {os.path.basename(path)} with cropped and padded TIFF...', 'GeoLABEL', Qgis.Info)
-                QApplication.processEvents()
 
                 self._replace_tiff(site, tiff_source, tmp_path) # replaces the original TIFF with the cropped and padded TIFF
                 self.setup_progress_bar.setVisible(False)
@@ -3117,7 +3111,7 @@ class GeoLABEL:
     def _create_patch_renderer(self):
         def _outline_symbol(color, level):
             sym = QgsSymbol.defaultSymbol(QgsWkbTypes.PolygonGeometry)
-            sym.setColor(Qt.transparent)
+            sym.setColor(Qt.GlobalColor.transparent)
             symbol_layer = sym.symbolLayer(0)
             symbol_layer.setStrokeColor(color)
             symbol_layer.setStrokeWidth(0.5)
