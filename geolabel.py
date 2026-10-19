@@ -2547,6 +2547,10 @@ class GeoLABEL:
                 QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Critical)
                 return False
 
+        label = 'SSH gateway' if server_type == 'ssh' else 'backend'
+        status_label.setText(f'Starting the {label}...')
+        status_label.setVisible(True)
+        QApplication.processEvents()
         ok, msg = server.start_server(server_type)
 
         if not ok:
@@ -2556,6 +2560,7 @@ class GeoLABEL:
 
             return False
 
+        status_label.setVisible(False)
         QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Info)
 
         if not use_setup_ui:
@@ -2943,7 +2948,7 @@ class GeoLABEL:
     def _rgb_to_base64_png(self, rgb):
         rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
         h, w, _ = rgb.shape
-        qimg = QImage(rgb.tobytes(), w, h, 3 * w, QImage.Format_RGB888)
+        qimg = QImage(rgb.tobytes(), w, h, 3 * w, QImage.Format.Format_RGB888)
         buf = QBuffer()
         buf.open(QIODevice.WriteOnly)
         qimg.save(buf, 'PNG')
@@ -2954,7 +2959,7 @@ class GeoLABEL:
         """Save the exact RGB sent to SAM with the prompt point marked."""
         rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
         h, w, _ = rgb.shape
-        qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+        qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
         painter = QPainter(qimg)
         painter.setPen(QPen(QColor(255, 0, 255), 2))
         r = 6
@@ -3030,7 +3035,7 @@ class GeoLABEL:
             normalized[valid] = (band.data[valid] - band_min) / (band_max - band_min) * 255
             gray = np.ascontiguousarray(normalized, dtype=np.uint8)
             h, w = gray.shape
-            qimg = QImage(gray.data, w, h, w, QImage.Format_Grayscale8).copy()
+            qimg = QImage(gray.data, w, h, w, QImage.Format.Format_Grayscale8).copy()
             buf = QBuffer()
             buf.open(QIODevice.WriteOnly)
             qimg.save(buf, 'PNG')
