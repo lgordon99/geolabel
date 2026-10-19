@@ -2288,6 +2288,7 @@ class GeoLABEL:
             if text == 'Remote':
                 self.remote_container.setVisible(True)
                 self.labeling_section.setVisible(False)
+                self.setup_status_label.setVisible(False)
             elif text == 'Docker':
                 self.remote_container.setVisible(False)
                 docker_running, error = self._check_docker_running()
