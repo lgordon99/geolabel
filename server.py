@@ -178,6 +178,8 @@ def _get_clean_env():
     path_parts = [p for p in path_parts if 'qgis' not in p.replace('\\', '/').lower()]
     extras = [os.path.dirname(STANDALONE_PYTHON_EXECUTABLE_PATH), UV_DIR]
     env['PATH'] = os.pathsep.join(extras + path_parts)
+    env['UV_PYTHON'] = STANDALONE_PYTHON_EXECUTABLE_PATH
+    env['UV_SYSTEM_PYTHON'] = '0' # forces uv to use the standalone Python interpreter
 
     return env
 
