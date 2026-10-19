@@ -2289,6 +2289,14 @@ class GeoLABEL:
                 self.remote_container.setVisible(True)
                 self.labeling_section.setVisible(False)
                 self.setup_status_label.setVisible(False)
+                self.awaiting_ssh_response = False
+                self.awaiting_remote_base_dir = False
+                self.ssh_prompt_container.setVisible(False)
+                self.ssh_response_input.clear()
+                self.ssh_response_input.setEchoMode(QLineEdit.EchoMode.Normal)
+                self.login_button.setText('Login')
+                self.login_button.setEnabled(True)
+                self.login_button.setVisible(bool(self.username_input.text().strip()) and bool(self.remote_host_input.text().strip()))
             elif text == 'Docker':
                 self.remote_container.setVisible(False)
                 docker_running, error = self._check_docker_running()
