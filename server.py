@@ -159,11 +159,25 @@ def _get_subprocess_kwargs():
 def _get_clean_env():
     env = os.environ.copy() # copies the current environment
 
-    # removes QGIS/venv environment variables that would hijack the Python interpreter
-    for var in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'QGIS_PREFIX_PATH', 'QGIS_PLUGINPATH'):
-        env.pop(var, None)
+    # remove QGIS/venv environment variables that would hijack the Python interpreter
+    for var in ('PYTHONPATH',
+                'PYTHONHOME',
+                'VIRTUAL_ENV',
+                'QGIS_PREFIX_PATH',
+                'QGIS_PLUGINPATH',
+                'SSL_CERT_DIR',
+                'SSL_CERT_FILE',
+                'CURL_CA_BUNDLE',
+                'REQUESTS_CA_BUNDLE',
+                'GDAL_DATA',
+                'PROJ_LIB'):
+            env.pop(var, None)
 
     env['PYTHONIOENCODING'] = 'utf-8' # ensures correct encoding for Python
+    path_parts = [p for p in env.get('PATH', '').split(os.pathsep) if p]
+    path_parts = [p for p in path_parts if 'qgis' not in p.replace('\\', '/').lower()]
+    extras = [os.path.dirname(STANDALONE_PYTHON_EXECUTABLE_PATH), UV_DIR]
+    env['PATH'] = os.pathsep.join(extras + path_parts)
 
     return env
 
@@ -436,7 +450,7 @@ def create_venv(server_type, progress_callback):
 
 def _run_uv_pip_install(server_type, args, progress_callback, progress, label):
     cmd = [UV_EXECUTABLE_PATH, 'pip', 'install', '--python', get_venv_python_executable_path(server_type), *args]
-    log(f'Running: {" ".join(cmd)}', Qgis.Info)
+    log(f'Running {" ".join(cmd)}', Qgis.Info)
     progress_callback(progress, label)
     result = subprocess.run(
         cmd,
