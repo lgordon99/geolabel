@@ -2977,8 +2977,27 @@ class GeoLABEL:
         os.makedirs(site_folder, exist_ok=True)
         segmentation_geojson_path = os.path.join(site_folder, f'{site}_segmentations.geojson')
         segmentation_layer_name = f'{site}_segmentations'
-        crs = self.site_patch_layers[site].crs().authid()
+        group = self.root.findGroup(site)
+        existing = self.site_segmentation_layers.get(site)
 
+        if existing is not None and existing.isValid():
+            existing.startEditing()
+            existing.deleteFeatures(existing.allFeatureIds())
+
+            if not existing.addFeatures(features):
+                existing.rollBack()
+                QgsMessageLog.logMessage('Failed to add segmentation features', 'GeoLABEL', Qgis.Critical)
+                return
+
+            if not existing.commitChanges():
+                QgsMessageLog.logMessage(
+                    f'Segmentation save failed: {existing.commitErrors()}', 'GeoLABEL', Qgis.Critical
+                )
+                return
+            existing.triggerRepaint()
+            return
+
+        crs = self.site_patch_layers[site].crs().authid()
         mem = QgsVectorLayer(f'Polygon?crs={crs}', segmentation_layer_name, 'memory')
         provider = mem.dataProvider()
         provider.addAttributes([
@@ -2988,14 +3007,6 @@ class GeoLABEL:
         ])
         mem.updateFields()
         provider.addFeatures(features)
-        group = self.root.findGroup(site)
-
-        for tree_layer in list(group.findLayers()):
-            if tree_layer.layer().name() == segmentation_layer_name:
-                self.project.removeMapLayer(tree_layer.layer().id())
-
-        if os.path.exists(segmentation_geojson_path):
-            os.remove(segmentation_geojson_path)
 
         opts = QgsVectorFileWriter.SaveVectorOptions()
         opts.driverName = 'GeoJSON'
