@@ -3135,13 +3135,13 @@ class GeoLABEL:
         gray_rule.appendChild(focused_gray_rule)
 
         # Red patches
-        red_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.red, 1))
+        red_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.GlobalColor.red, 1))
         red_rule.setFilterExpression('"label" = 0')
         red_rule.setLabel('Empty (0)')
         root_rule.appendChild(red_rule)
 
         # Green patches
-        green_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.green, 2))
+        green_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.GlobalColor.green, 2))
         green_rule.setFilterExpression('"label" = 1')
         green_rule.setLabel('Detection (1)')
         root_rule.appendChild(green_rule)
@@ -3153,7 +3153,7 @@ class GeoLABEL:
         root_rule.appendChild(orange_rule)
 
         # Predicted detection
-        blue_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.blue, 0))
+        blue_rule = QgsRuleBasedRenderer.Rule(_outline_symbol(Qt.GlobalColor.blue, 0))
         blue_rule.setFilterExpression('"label" = -1 AND "prediction" IS NOT NULL AND "prediction" > 0.5')
         blue_rule.setLabel('Predicted detection')
         root_rule.appendChild(blue_rule)
