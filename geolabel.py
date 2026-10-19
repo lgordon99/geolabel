@@ -1000,7 +1000,7 @@ class GeoLABEL:
                                 self.metadata[site]['table'].blockSignals(True)
                                 self.metadata[site]['table'].removeCellWidget(row, 1)
                                 item = QTableWidgetItem(text)
-                                item.setTextAlignment(Qt.AlignCenter)
+                                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                                 self.metadata[site]['table'].setItem(row, 1, item)
                                 self.metadata[site]['table'].blockSignals(False)
@@ -1395,7 +1395,7 @@ class GeoLABEL:
             item = self.metadata[site]['table'].item(row_index, column)
 
             if item is not None:
-                item.setTextAlignment(Qt.AlignCenter)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # makes all cells read-only
 
         self._resize_site_table(site)
