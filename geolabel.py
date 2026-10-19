@@ -2184,7 +2184,7 @@ class GeoLABEL:
                 self._set_patch_row_color(patch_id, label)  # sets the initial row color based on the label value
 
         self.patch_table.blockSignals(False)  # Unblock signals after populating the table
-        self.patch_table.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Expanding)
+        self.patch_table.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Expanding)
         self.patch_table.resizeColumnsToContents() # Shrink table to content width
         total_width = self.patch_table.verticalHeader().width()
         total_width += self.patch_table.horizontalHeader().length()
