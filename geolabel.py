@@ -679,7 +679,7 @@ class GeoLABEL:
         if not hasattr(self, 'panel') or self.panel is None or not hasattr(self, 'patch_table') or self.patch_table is None:
             return
 
-        self.patch_table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.patch_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.patch_table.setFixedHeight(round(0.5 * self.panel.height()))
 
     def _sync_action_state(self, visible):
