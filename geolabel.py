@@ -2347,6 +2347,10 @@ class GeoLABEL:
             self.awaiting_remote_base_dir = False
             response = requests.post('http://localhost:9000/ssh_respond', json={'response': self.ssh_response_input.text()}, stream=True)
             self.ssh_response_input.clear()
+            self.setup_status_label.setText('Authenticating with the remote server...')
+            self.setup_status_label.setVisible(True)
+            self.setup_progress_bar.setVisible(False)
+            QApplication.processEvents()
         else:
             self._calculate_statistics()
             self._start_server('ssh')
