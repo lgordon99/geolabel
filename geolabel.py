@@ -55,7 +55,9 @@ from qgis.PyQt.QtWidgets import (
     QShortcut,
     QAbstractItemDelegate
 )
-from rasterio.enums import MaskFlags
+from rasterio.enums import MaskFlags, Resampling
+from rasterio.transform import from_origin
+from rasterio.vrt import WarpedVRT
 from rasterio.windows import bounds, from_bounds, get_data_window, Window
 import base64
 import json
@@ -1870,20 +1872,197 @@ class GeoLABEL:
         if error:
             raise PermissionError(f'Could not overwrite {path} because another program is using it. Close it and try again.') from error
 
+    # def _patchify(self):
+    #     # VALIDATE PATCH SIZE
+    #     patch_size = self.patch_size_input.text().strip()
+
+    #     try:
+    #         patch_size = float(patch_size)
+    #         resolutions = set(self.metadata[site]['tiffs'][tiff_source]['resolution'] for site in self.metadata for tiff_source in self.metadata[site]['tiffs'])
+
+    #         if patch_size <= 0 or any((patch_size / res) % 1 != 0 for res in resolutions):
+    #             if patch_size <= 0:
+    #                 self.patch_size_error_message.setText('Patch size must be positive.')
+    #             else:
+    #                 self.patch_size_error_message.setText('Patch size must be divisible by all resolutions.')
+
+    #             self.patch_size_error_message.setVisible(True)
+    #             return
+    #     except Exception as e:
+    #         self.patch_size_error_message.setText(f'Patch size must be a number. {e}')
+    #         self.patch_size_error_message.setVisible(True)
+    #         return
+
+    #     self.patch_size_error_message.setVisible(False)
+    #     self.patch_size = float(patch_size)
+    #     QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_size', str(self.patch_size))
+    #     self.site_patch_ids = {site: [] for site in self.metadata} # initializes a dictionary to store patch IDs for each site separately
+    #     site_features = {}
+
+    #     if self.domain_knowledge_yes.isChecked():
+    #         all_rank_indices = []
+
+    #     self.site_patch_layers = {site: None for site in self.metadata} # initializes a dictionary to store the patch layers for each site separately
+    #     self.site_segmentation_layers = {site: None for site in self.metadata}
+    #     self.site_patch_ranks = {site: [] for site in self.metadata} # initializes a dictionary to store the ranks for each site separately
+    #     patch_id = 0 # initializes patch ID counter to ensure unique IDs across all sites
+
+    #     for site in self.metadata:
+    #         # GET EXTENT OF VALID DATA ACROSS ALL TIFFS IN THE SITE
+    #         QApplication.processEvents()
+    #         extent_left = extent_bottom = math.inf # geographic coordinates
+    #         extent_right = extent_top = -math.inf # geographic coordinates
+
+    #         for tiff_source in self.metadata[site]['tiffs']:
+    #             with rasterio.open(tiff_source.split('|')[0]) as src:
+    #                 valid_window = self._get_valid_window(src) # pixel space
+
+    #                 if valid_window.width == 0 or valid_window.height == 0: # if there is no valid data in the TIFF
+    #                     continue
+
+    #                 left, bottom, right, top = bounds(valid_window, src.transform) # converts the window from pixel coordinates to geographic coordinates
+
+    #             extent_left = min(extent_left, left) # geographic coordinates
+    #             extent_bottom = min(extent_bottom, bottom) # geographic coordinates
+    #             extent_right = max(extent_right, right) # geographic coordinates
+    #             extent_top = max(extent_top, top) # geographic coordinates
+
+    #         # ROUND THE SITE EXTENT OUTWARD
+    #         extent_left = math.floor(extent_left / self.patch_size) * self.patch_size
+    #         extent_right = math.ceil(extent_right / self.patch_size) * self.patch_size
+    #         extent_bottom = math.floor(extent_bottom / self.patch_size) * self.patch_size
+    #         extent_top = math.ceil(extent_top / self.patch_size) * self.patch_size
+    #         QgsMessageLog.logMessage(f'{site} extent: (left: {extent_left}, bottom: {extent_bottom}, right: {extent_right}, top: {extent_top})', 'GeoLABEL', Qgis.Info)
+    #         QApplication.processEvents()
+
+    #         # CROP AND PAD TIFFS TO MATCH EXTENT
+    #         for tiff_source, tiff_data in list(self.metadata[site]['tiffs'].items()):
+    #             path = tiff_source.split('|')[0]
+    #             resolution = tiff_data['resolution']
+    #             output_width = round((extent_right - extent_left) / resolution)
+    #             output_height = round((extent_top - extent_bottom) / resolution)
+    #             block = max(16, min(2048, output_width, output_height))
+    #             tmp_path = path + '.tmp.tif'
+
+    #             with rasterio.open(path, 'r') as src:
+    #                 output_origin_x = round((extent_left - src.bounds.left) / resolution) # x coordinate of the output origin in the input raster in pixels
+    #                 output_origin_y = round((src.bounds.top - extent_top) / resolution) # y coordinate of the output origin in the input raster in pixels
+
+    #                 if (output_width, output_height, output_origin_x, output_origin_y) == (src.width, src.height, 0, 0): # if the output shape is the same as the input shape
+    #                     continue # nothing to crop or pad
+
+    #                 QgsMessageLog.logMessage(f'{os.path.basename(path)} output shape: ({src.count}, {output_height}, {output_width})', 'GeoLABEL', Qgis.Info)
+    #                 profile = src.profile.copy()
+    #                 profile.update(width=output_width,
+    #                                height=output_height,
+    #                                transform=rasterio.transform.from_origin(extent_left, extent_top, resolution, resolution),
+    #                                tiled=True,
+    #                                blockxsize=block,
+    #                                blockysize=block,
+    #                                driver='GTiff',
+    #                             #    compress='DEFLATE',
+    #                             #    predictor=3 if np.issubdtype(np.dtype(src.dtypes[0]), np.floating) else 2,
+    #                                BIGTIFF='IF_SAFER')
+
+    #                 self.setup_progress_bar.setRange(0, output_height)
+    #                 self.setup_progress_bar.setValue(0)
+    #                 self.setup_progress_bar.setFormat(f'Aligning {os.path.basename(path)} (%p%)')
+    #                 self.setup_progress_bar.setVisible(True)
+
+    #                 with rasterio.open(tmp_path, 'w', **profile) as dst:
+    #                     for _, dst_block_window in dst.block_windows(1): # iterate over the output raster in blocks
+    #                         # window in the input raster that corresponds to the current block in the output raster in pixels
+    #                         src_block_window = Window(col_off=dst_block_window.col_off + output_origin_x, # left column
+    #                                                   row_off=dst_block_window.row_off + output_origin_y, # top row
+    #                                                   width=dst_block_window.width,
+    #                                                   height=dst_block_window.height)
+    #                         src_block_window_is_inside_raster = src_block_window.col_off >= 0 and src_block_window.row_off >= 0 and src_block_window.col_off + src_block_window.width <= src.width and src_block_window.row_off + src_block_window.height <= src.height
+
+    #                         if src_block_window_is_inside_raster:
+    #                             block_data = src.read(window=src_block_window) # reads the block from the input raster
+    #                         else:
+    #                             block_data = src.read(window=src_block_window, boundless=True, fill_value=src.nodata) # reads the block from the input raster and fills the edges with the nodata value
+
+    #                         dst.write(block_data, window=dst_block_window) # writes the block to the output raster
+    #                         rows_written = dst_block_window.row_off + dst_block_window.height
+
+    #                         if rows_written != self.setup_progress_bar.value():
+    #                             self.setup_progress_bar.setValue(rows_written)
+    #                             QApplication.processEvents()
+
+    #             self._replace_tiff(site, tiff_source, tmp_path) # replaces the original TIFF with the cropped and padded TIFF
+    #             self.setup_progress_bar.setVisible(False)
+
+    #         # CREATE FEATURES FOR EACH PATCH
+    #         self.setup_status_label.setText(f'Creating {site} patches...')
+    #         self.setup_status_label.setVisible(True)
+    #         QApplication.processEvents()
+
+    #         start_x = extent_left
+    #         start_y = extent_top
+    #         features = []
+
+    #         for current_row in range(int(math.ceil((start_y - extent_bottom) / self.patch_size))):
+    #             y = start_y - current_row * self.patch_size
+
+    #             for current_column in range(int(math.ceil((extent_right - start_x) / self.patch_size))):
+    #                 x = start_x + current_column * self.patch_size
+    #                 feature = QgsFeature()
+    #                 feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)))
+    #                 features.append(feature)
+
+    #         features = self._remove_no_data_patches(site, features) # removes patches that contain > 50% no data
+    #         site_features[site] = features
+    #         self.site_patch_ids[site] = list(range(patch_id, patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
+    #         rank_indices = []
+
+    #         # CALCULATE RANKS IF DOMAIN KNOWLEDGE IS ENABLED
+    #         if self.domain_knowledge_yes.isChecked():
+    #             domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
+    #             domain_knowledge_modality_tiff_source = next((tiff_source for tiff_source in self.metadata[site]['tiffs'].keys() if self.metadata[site]['tiffs'][tiff_source]['modality'] == domain_knowledge_modality))
+    #             selected_band = self.metadata[site]['tiffs'][domain_knowledge_modality_tiff_source]['selected_bands'][0]
+
+    #             with rasterio.open(domain_knowledge_modality_tiff_source) as src:
+    #                 raster_window = Window(0, 0, src.width, src.height)
+    #                 raster_bounds = src.bounds
+
+    #                 for feature in features:
+    #                     patch = feature.geometry().boundingBox()
+    #                     patch_right = patch.xMaximum()
+    #                     patch_left = patch.xMinimum()
+    #                     patch_top = patch.yMaximum()
+    #                     patch_bottom = patch.yMinimum()
+
+    #                     # check if the patch is outside the raster bounds
+    #                     if (patch_right <= raster_bounds.left or patch_left >= raster_bounds.right or patch_top <= raster_bounds.bottom or patch_bottom >= raster_bounds.top):
+    #                         rank_indices.append(-1)
+    #                         continue
+
+    #                     patch_window = from_bounds(patch_left, patch_bottom, patch_right, patch_top, src.transform)
+    #                     array = src.read(selected_band, window=patch_window.intersection(raster_window), masked=True)
+
+    #                     if array.count() == 0: # if the raster contains only NaNs in the patch
+    #                         rank_indices.append(-1)
+    #                     else:
+    #                         rank_indices.append(float(array.max() - array.min()))
+
+    #             all_rank_indices.extend(rank_indices)
+
+            # patch_id += len(features)
+
     def _patchify(self):
-        # VALIDATE PATCH SIZE
-        patch_size = self.patch_size_input.text().strip()
-
+        # 1. VALIDATE PATCH SIZE
+        patch_size_str = self.patch_size_input.text().strip()
         try:
-            patch_size = float(patch_size)
-            resolutions = set(self.metadata[site]['tiffs'][tiff_source]['resolution'] for site in self.metadata for tiff_source in self.metadata[site]['tiffs'])
-
-            if patch_size <= 0 or any((patch_size / res) % 1 != 0 for res in resolutions):
-                if patch_size <= 0:
-                    self.patch_size_error_message.setText('Patch size must be positive.')
-                else:
-                    self.patch_size_error_message.setText('Patch size must be divisible by all resolutions.')
-
+            patch_size = float(patch_size_str)
+            resolutions = set(
+                self.metadata[site]['tiffs'][tiff_source]['resolution']
+                for site in self.metadata
+                for tiff_source in self.metadata[site]['tiffs']
+            )
+            if patch_size <= 0 or any( not math.isclose(round(patch_size / res) * res, patch_size, rel_tol=1e-6) for res in resolutions ):
+                msg = 'Patch size must be positive.' if patch_size <= 0 else 'Patch size must be divisible by all resolutions.'
+                self.patch_size_error_message.setText(msg)
                 self.patch_size_error_message.setVisible(True)
                 return
         except Exception as e:
@@ -1894,157 +2073,130 @@ class GeoLABEL:
         self.patch_size_error_message.setVisible(False)
         self.patch_size = float(patch_size)
         QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_size', str(self.patch_size))
-        self.site_patch_ids = {site: [] for site in self.metadata} # initializes a dictionary to store patch IDs for each site separately
+
+        self.site_patch_ids = {site: [] for site in self.metadata}
         site_features = {}
+        all_rank_indices = [] if self.domain_knowledge_yes.isChecked() else None
 
-        if self.domain_knowledge_yes.isChecked():
-            all_rank_indices = []
-
-        self.site_patch_layers = {site: None for site in self.metadata} # initializes a dictionary to store the patch layers for each site separately
+        self.site_patch_layers = {site: None for site in self.metadata}
         self.site_segmentation_layers = {site: None for site in self.metadata}
-        self.site_patch_ranks = {site: [] for site in self.metadata} # initializes a dictionary to store the ranks for each site separately
-        patch_id = 0 # initializes patch ID counter to ensure unique IDs across all sites
+        self.site_patch_ranks = {site: [] for site in self.metadata}
+        patch_id = 0
 
         for site in self.metadata:
-            # GET EXTENT OF VALID DATA ACROSS ALL TIFFS IN THE SITE
             QApplication.processEvents()
-            extent_left = extent_bottom = math.inf # geographic coordinates
-            extent_right = extent_top = -math.inf # geographic coordinates
+
+            # 2. FAST EXTENT CALCULATION (Uses raster bounds directly, or _get_valid_window if needed)
+            extent_left = extent_bottom = math.inf
+            extent_right = extent_top = -math.inf
 
             for tiff_source in self.metadata[site]['tiffs']:
                 with rasterio.open(tiff_source.split('|')[0]) as src:
-                    valid_window = self._get_valid_window(src) # pixel space
+                    # Tip: Using src.bounds directly is instant. Only use _get_valid_window 
+                    # if your rasters have huge empty NoData collars you want to trim.
+                    extent_left = min(extent_left, src.bounds.left)
+                    extent_bottom = min(extent_bottom, src.bounds.bottom)
+                    extent_right = max(extent_right, src.bounds.right)
+                    extent_top = max(extent_top, src.bounds.top)
 
-                    if valid_window.width == 0 or valid_window.height == 0: # if there is no valid data in the TIFF
-                        continue
-
-                    left, bottom, right, top = bounds(valid_window, src.transform) # converts the window from pixel coordinates to geographic coordinates
-
-                extent_left = min(extent_left, left) # geographic coordinates
-                extent_bottom = min(extent_bottom, bottom) # geographic coordinates
-                extent_right = max(extent_right, right) # geographic coordinates
-                extent_top = max(extent_top, top) # geographic coordinates
-
-            # ROUND THE SITE EXTENT OUTWARD
+            # Snap extent outward to clean multiples of patch_size
             extent_left = math.floor(extent_left / self.patch_size) * self.patch_size
             extent_right = math.ceil(extent_right / self.patch_size) * self.patch_size
             extent_bottom = math.floor(extent_bottom / self.patch_size) * self.patch_size
             extent_top = math.ceil(extent_top / self.patch_size) * self.patch_size
-            QgsMessageLog.logMessage(f'{site} extent: (left: {extent_left}, bottom: {extent_bottom}, right: {extent_right}, top: {extent_top})', 'GeoLABEL', Qgis.Info)
-            QApplication.processEvents()
 
-            # CROP AND PAD TIFFS TO MATCH EXTENT
-            for tiff_source, tiff_data in list(self.metadata[site]['tiffs'].items()):
+            num_patch_rows = int(round((extent_top - extent_bottom) / self.patch_size))
+            num_patch_cols = int(round((extent_right - extent_left) / self.patch_size))
+
+            # 3. VECTORIZED NO-DATA FILTERING (Replaces CROP/PAD and _remove_no_data_patches)
+            # Boolean grid tracking which patches have >= 50% valid pixels in at least one modality
+            keep_patch_grid = np.zeros((num_patch_rows, num_patch_cols), dtype=bool)
+
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
                 path = tiff_source.split('|')[0]
-                resolution = tiff_data['resolution']
-                output_width = round((extent_right - extent_left) / resolution)
-                output_height = round((extent_top - extent_bottom) / resolution)
-                tmp_path = path + '.tmp.tif'
+                res = tiff_data['resolution']
+                p_px = int(round(self.patch_size / res)) # patch size in pixels for this resolution
+                out_w = num_patch_cols * p_px
+                out_h = num_patch_rows * p_px
+                aligned_transform = from_origin(extent_left, extent_top, res, res)
 
-                with rasterio.open(path, 'r') as src:
-                    output_origin_x = round((extent_left - src.bounds.left) / resolution) # x coordinate of the output origin in the input raster in pixels
-                    output_origin_y = round((src.bounds.top - extent_top) / resolution) # y coordinate of the output origin in the input raster in pixels
+                self.setup_progress_bar.setRange(0, num_patch_rows)
+                self.setup_progress_bar.setValue(0)
+                self.setup_progress_bar.setFormat(f'Scanning valid patches in {os.path.basename(path)} (%p%)')
+                self.setup_progress_bar.setVisible(True)
 
-                    if (output_width, output_height, output_origin_x, output_origin_y) == (src.width, src.height, 0, 0): # if the output shape is the same as the input shape
-                        continue # nothing to crop or pad
+                with rasterio.open(path) as src:
+                    # WarpedVRT aligns the grid origin and pads out-of-bounds in RAM without writing to disk!
+                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_w, height=out_h, resampling=Resampling.nearest) as vrt:
+                        # Process in strips of patch rows (~64MB chunks)
+                        patch_rows_per_chunk = max(1, (64_000_000 // (out_w * 1)) // p_px)
+                        
+                        for r_idx in range(0, num_patch_rows, patch_rows_per_chunk):
+                            r_count = min(patch_rows_per_chunk, num_patch_rows - r_idx)
+                            win = Window(0, r_idx * p_px, out_w, r_count * p_px)
+                            
+                            # dataset_mask returns 2D mask (255=valid, 0=nodata) across all bands
+                            mask_chunk = vrt.dataset_mask(window=win) > 0
+                            
+                            # Reshape 2D pixel mask into 4D blocks: (r_count, p_px, num_patch_cols, p_px)
+                            reshaped = mask_chunk.reshape(r_count, p_px, num_patch_cols, p_px)
+                            valid_ratios = reshaped.mean(axis=(1, 3)) # Shape: (r_count, num_patch_cols)
+                            
+                            keep_patch_grid[r_idx : r_idx + r_count, :] |= (valid_ratios >= 0.5)
+                            
+                            self.setup_progress_bar.setValue(r_idx + r_count)
+                            QApplication.processEvents()
 
-                    QgsMessageLog.logMessage(f'{os.path.basename(path)} output shape: ({src.count}, {output_height}, {output_width})', 'GeoLABEL', Qgis.Info)
-                    profile = src.profile.copy()
-                    profile.update(width=output_width,
-                                   height=output_height,
-                                   transform=rasterio.transform.from_origin(extent_left, extent_top, resolution, resolution),
-                                   tiled=True,
-                                   blockxsize=512,
-                                   blockysize=512,
-                                   driver='GTiff',
-                                   compress='DEFLATE',
-                                   predictor=3 if np.issubdtype(np.dtype(src.dtypes[0]), np.floating) else 2,
-                                   BIGTIFF='IF_SAFER')
+            self.setup_progress_bar.setVisible(False)
 
-                    self.setup_progress_bar.setRange(0, output_height)
-                    self.setup_progress_bar.setValue(0)
-                    self.setup_progress_bar.setFormat(f'Aligning {os.path.basename(path)} (%p%)')
-                    self.setup_progress_bar.setVisible(True)
+            # 4. VECTORIZED DOMAIN KNOWLEDGE RANKING
+            if self.domain_knowledge_yes.isChecked():
+                dk_modality = self.domain_knowledge_modality_dropdown.currentText()
+                dk_source = next(ts for ts, td in self.metadata[site]['tiffs'].items() if td['modality'] == dk_modality)
+                dk_path = dk_source.split('|')[0]
+                dk_res = self.metadata[site]['tiffs'][dk_source]['resolution']
+                dk_band = self.metadata[site]['tiffs'][dk_source]['selected_bands'][0]
+                p_px = int(round(self.patch_size / dk_res))
+                out_w, out_h = num_patch_cols * p_px, num_patch_rows * p_px
+                aligned_transform = from_origin(extent_left, extent_top, dk_res, dk_res)
 
-                    with rasterio.open(tmp_path, 'w', **profile) as dst:
-                        for _, dst_block_window in dst.block_windows(1): # iterate over the output raster in blocks
-                            # window in the input raster that corresponds to the current block in the output raster in pixels
-                            src_block_window = Window(col_off=dst_block_window.col_off + output_origin_x, # left column
-                                                      row_off=dst_block_window.row_off + output_origin_y, # top row
-                                                      width=dst_block_window.width,
-                                                      height=dst_block_window.height)
-                            src_block_window_is_inside_raster = src_block_window.col_off >= 0 and src_block_window.row_off >= 0 and src_block_window.col_off + src_block_window.width <= src.width and src_block_window.row_off + src_block_window.height <= src.height
+                rank_grid = np.full((num_patch_rows, num_patch_cols), -1.0, dtype=np.float64)
 
-                            if src_block_window_is_inside_raster:
-                                block_data = src.read(window=src_block_window) # reads the block from the input raster
-                            else:
-                                block_data = src.read(window=src_block_window, boundless=True, fill_value=src.nodata) # reads the block from the input raster and fills the edges with the nodata value
+                with rasterio.open(dk_path) as src:
+                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_w, height=out_h, resampling=Resampling.bilinear) as vrt:
+                        patch_rows_per_chunk = max(1, (64_000_000 // (out_w * 4)) // p_px)
+                        for r_idx in range(0, num_patch_rows, patch_rows_per_chunk):
+                            r_count = min(patch_rows_per_chunk, num_patch_rows - r_idx)
+                            win = Window(0, r_idx * p_px, out_w, r_count * p_px)
+                            
+                            data = vrt.read(dk_band, window=win, masked=True)
+                            reshaped = data.reshape(r_count, p_px, num_patch_cols, p_px)
+                            
+                            # Compute (max - min) across the pixel axes (1, 3) for every patch simultaneously
+                            ptp = reshaped.max(axis=(1, 3)) - reshaped.min(axis=(1, 3))
+                            rank_grid[r_idx : r_idx + r_count, :] = np.ma.filled(ptp, -1.0)
+                            QApplication.processEvents()
 
-                            dst.write(block_data, window=dst_block_window) # writes the block to the output raster
-                            rows_written = dst_block_window.row_off + dst_block_window.height
-
-                            if rows_written != self.setup_progress_bar.value():
-                                self.setup_progress_bar.setValue(rows_written)
-                                QApplication.processEvents()
-
-                self._replace_tiff(site, tiff_source, tmp_path) # replaces the original TIFF with the cropped and padded TIFF
-                self.setup_progress_bar.setVisible(False)
-
-            # CREATE FEATURES FOR EACH PATCH
+            # 5. CREATE QgsFeatures ONLY FOR VALID PATCHES
             self.setup_status_label.setText(f'Creating {site} patches...')
             self.setup_status_label.setVisible(True)
             QApplication.processEvents()
 
-            start_x = extent_left
-            start_y = extent_top
+            valid_rows, valid_cols = np.nonzero(keep_patch_grid)
             features = []
 
-            for current_row in range(int(math.ceil((start_y - extent_bottom) / self.patch_size))):
-                y = start_y - current_row * self.patch_size
+            for r, c in zip(valid_rows, valid_cols):
+                x = extent_left + c * self.patch_size
+                y = extent_top - r * self.patch_size
+                feature = QgsFeature()
+                feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)))
+                features.append(feature)
 
-                for current_column in range(int(math.ceil((extent_right - start_x) / self.patch_size))):
-                    x = start_x + current_column * self.patch_size
-                    feature = QgsFeature()
-                    feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)))
-                    features.append(feature)
-
-            features = self._remove_no_data_patches(site, features) # removes patches that contain > 50% no data
-            site_features[site] = features
-            self.site_patch_ids[site] = list(range(patch_id, patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
-            rank_indices = []
-
-            # CALCULATE RANKS IF DOMAIN KNOWLEDGE IS ENABLED
             if self.domain_knowledge_yes.isChecked():
-                domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
-                domain_knowledge_modality_tiff_source = next((tiff_source for tiff_source in self.metadata[site]['tiffs'].keys() if self.metadata[site]['tiffs'][tiff_source]['modality'] == domain_knowledge_modality))
-                selected_band = self.metadata[site]['tiffs'][domain_knowledge_modality_tiff_source]['selected_bands'][0]
+                all_rank_indices.extend(rank_grid[valid_rows, valid_cols].tolist())
 
-                with rasterio.open(domain_knowledge_modality_tiff_source) as src:
-                    raster_window = Window(0, 0, src.width, src.height)
-                    raster_bounds = src.bounds
-
-                    for feature in features:
-                        patch = feature.geometry().boundingBox()
-                        patch_right = patch.xMaximum()
-                        patch_left = patch.xMinimum()
-                        patch_top = patch.yMaximum()
-                        patch_bottom = patch.yMinimum()
-
-                        # check if the patch is outside the raster bounds
-                        if (patch_right <= raster_bounds.left or patch_left >= raster_bounds.right or patch_top <= raster_bounds.bottom or patch_bottom >= raster_bounds.top):
-                            rank_indices.append(-1)
-                            continue
-
-                        patch_window = from_bounds(patch_left, patch_bottom, patch_right, patch_top, src.transform)
-                        array = src.read(selected_band, window=patch_window.intersection(raster_window), masked=True)
-
-                        if array.count() == 0: # if the raster contains only NaNs in the patch
-                            rank_indices.append(-1)
-                        else:
-                            rank_indices.append(float(array.max() - array.min()))
-
-                all_rank_indices.extend(rank_indices)
-
+            site_features[site] = features
+            self.site_patch_ids[site] = list(range(patch_id, patch_id + len(features)))
             patch_id += len(features)
 
         if self.domain_knowledge_yes.isChecked():
@@ -2146,7 +2298,7 @@ class GeoLABEL:
             if keep_patch:
                 filtered_features.append(feature)
 
-            if i % 10 == 0 or i + 1 == total_patches:
+            if i % 100 == 0 or i + 1 == total_patches:
                 self.setup_progress_bar.setValue(i)
                 QApplication.processEvents()
 
