@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=77">
+  <link rel="stylesheet" href="assets/css/styles.css?v=78">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -119,7 +119,7 @@
             <dt><code>unlabeled_patch_ids</code></dt>
             <dd>Patch IDs still unlabeled (<code>-1</code> in the plugin).</dd>
             <dt><code>unlabeled_patch_ranks</code> <span class="optional">optional</span></dt>
-            <dd>Required for <code>Heuristic</code> and <code>MultimodAL</code>: rank per unlabeled ID (lower = higher priority).</dd>
+            <dd>Required for <code>Heuristic</code> and <code>MultimodAL</code>: integer rank per unlabeled ID from patchify (within-patch max−min on the domain-knowledge modality; lower = higher priority).</dd>
           </dl>
           <h4>Stream events</h4>
           <ul>

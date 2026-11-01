@@ -1237,6 +1237,15 @@ a:hover {
   line-height: 1.65;
 }
 
+.page-workflow .page-hero > p:not(.page-subhead),
+.page-workflow .flow-copy > p:not(.flow-index),
+.page-workflow .section-full-copy > p,
+.page-workflow .section-full-copy > ol,
+.page-workflow .section-full-copy > ul,
+.page-workflow .callout p {
+  text-align: justify;
+}
+
 .flow-media {
   margin: 0;
   aspect-ratio: 16 / 10;
@@ -1263,6 +1272,71 @@ a:hover {
 
 .flow-media:has(img) .flow-placeholder {
   display: none;
+}
+
+/* Patchify explainer: full-width under step copy */
+.flow-step-wide {
+  grid-template-columns: 1fr;
+  gap: 1.35rem;
+}
+
+@media (min-width: 860px) {
+  .flow-step-wide {
+    grid-template-columns: 1fr;
+  }
+
+  .flow-step-wide .flow-copy {
+    max-width: none;
+    width: 100%;
+  }
+}
+
+.patchify-diagram {
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+  overflow-x: auto;
+}
+
+.patchify-diagram svg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 40rem;
+  height: auto;
+}
+
+.patchify-diagram figcaption {
+  margin: 0.85rem 0.35rem 0;
+  font-size: 0.9rem;
+  color: var(--ink-muted);
+  max-width: 48rem;
+}
+
+.patchify-diagram .pf-panel {
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+
+.patchify-diagram.is-visible .pf-panel:nth-of-type(1) { transition-delay: 0.05s; }
+.patchify-diagram.is-visible .pf-panel:nth-of-type(2) { transition-delay: 0.12s; }
+.patchify-diagram.is-visible .pf-panel:nth-of-type(3) { transition-delay: 0.19s; }
+.patchify-diagram.is-visible .pf-panel:nth-of-type(4) { transition-delay: 0.26s; }
+.patchify-diagram.is-visible .pf-panel:nth-of-type(5) { transition-delay: 0.33s; }
+
+.patchify-diagram.is-visible .pf-panel {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .patchify-diagram .pf-panel {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .flow-placeholder {

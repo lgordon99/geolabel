@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=40">
+  <link rel="stylesheet" href="assets/css/styles.css?v=41">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -217,11 +217,11 @@
         <div class="arch">
           <article class="arch-block">
             <h3>QGIS plugin</h3>
-            <p>The panel in <code>geolabel.py</code> manages sites, modalities, ROIs, patchify, strategy choice, and the labeling session on the map canvas.</p>
+            <p>The panel in <code>geolabel.py</code> manages sites, modalities, optional ROI crops, domain knowledge, patchify (top-left–anchored grid with right/bottom padding via WarpedVRT), strategy choice, and the labeling session on the map canvas.</p>
           </article>
           <article class="arch-block">
             <h3>ML backend</h3>
-            <p>A FastAPI service (<code>backend_app.py</code>) trains multimodal ConvNeXtV2 encoders, ranks unlabeled patches, and runs SAM2 for interactive segmentation.</p>
+            <p>A FastAPI service (<code>backend_app.py</code>) trains multimodal ConvNeXtV2 encoders, ranks unlabeled patches, and runs SAM2 for interactive segmentation. Patch tensors are read through WarpedVRT windows in <code>dataset.py</code> so training does not require rewritten aligned GeoTIFFs.</p>
           </article>
           <article class="arch-block">
             <h3>Runtime bridge</h3>
@@ -353,10 +353,10 @@
         <h2>Active learning strategies</h2>
         <ul>
           <li><strong>Random</strong> — random draw from all unlabeled patches</li>
-          <li><strong>Heuristic</strong> — ranks patches according to domain knowledge about a certain modality (e.g., warm objects have high values in thermal imagery)</li>
+          <li><strong>Heuristic</strong> — requires domain knowledge; ranks patches by within-patch variation (max−min) on the chosen modality (rank 1 = highest priority)</li>
           <li><strong>Uncertainty</strong> — the most recent model scores all unlabeled patches; those with logits closest to 0 form the next batch</li>
           <li><strong>Certainty</strong> — the most recent model scores all unlabeled patches; those with the highest logits form the next batch</li>
-          <li><strong>MultimodAL</strong> — combines heuristic ordering with stochastic model predictions to balance exploration and exploitation across modalities</li>
+          <li><strong>MultimodAL</strong> — requires domain knowledge; walks the heuristic ranking and keeps patches the model stochastically predicts as positive, balancing exploration and exploitation</li>
         </ul>
         <p style="margin-top:1.5rem">
           <a class="btn btn-solid" href="workflow.html">Follow the workflow →</a>

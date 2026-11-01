@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=22">
+  <link rel="stylesheet" href="assets/css/styles.css?v=23">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -46,7 +46,7 @@
       <section class="section">
         <h2>Setting</h2>
         <p class="lede">Consider a site with co-registered optical and complementary modalities (for example SAR or elevation) covering a shared ROI. The target is a binary presence label at patch level—flood extent, target land cover, or similar—where exhaustive labeling is impractical.</p>
-        <p>Analysts organize layers into a GeoLABEL site, assign modalities and bands, crop to the ROI, and patchify. Early batches can use Heuristic ranking on a physically meaningful channel; later rounds shift to Uncertainty or MultimodAL once a model exists.</p>
+        <p>Analysts organize layers into a GeoLABEL site, assign modalities and bands, optionally crop to an ROI, set domain knowledge if a modality cue exists, and patchify. Early batches can use Heuristic ranking (within-patch variation on that modality); later rounds shift to Uncertainty or MultimodAL once a model exists.</p>
 
         <figure class="figure">
           <div class="figure-canvas" role="img" aria-label="Stylized multimodal patch grid with selected labeled tiles">

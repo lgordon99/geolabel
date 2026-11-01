@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=81">
+  <link rel="stylesheet" href="assets/css/styles.css?v=82">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -40,7 +40,7 @@
       <header class="page-hero">
         <h1>Setup</h1>
         <p class="page-subhead">Install GeoLABEL in QGIS.</p>
-        <p>Download or clone the repository, link it into your QGIS plugins folder, and enable the plugin. Requirements: QGIS 3.x (tested with 3.44+), Python 3.9+, and macOS, Linux, or Windows.</p>
+        <p>Download or clone the repository, link it into your QGIS plugins folder, and enable the plugin. Requirements: QGIS 3.x or 4.x (tested with 3.44+), Python 3.9+, and macOS, Linux, or Windows.</p>
       </header>
 
       <section class="section">
@@ -62,13 +62,15 @@
             <div class="os-blocks">
               <div class="os-block">
                 <h4>macOS</h4>
-                <pre class="code-block"><code>mkdir -p "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins"
-ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
+                <pre class="code-block"><code>if [ -d "$HOME/Library/Application Support/QGIS/QGIS4" ]; then qgisDir=QGIS4; else qgisDir=QGIS3; fi
+mkdir -p "$HOME/Library/Application Support/QGIS/$qgisDir/profiles/default/python/plugins"
+ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/Library/Application Support/QGIS/$qgisDir/profiles/default/python/plugins/geolabel"</code></pre>
               </div>
               <div class="os-block">
                 <h4>Linux</h4>
-                <pre class="code-block"><code>mkdir -p "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins"
-ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/geolabel"</code></pre>
+                <pre class="code-block"><code>if [ -d "$HOME/.local/share/QGIS/QGIS4" ]; then qgisDir=QGIS4; else qgisDir=QGIS3; fi
+mkdir -p "$HOME/.local/share/QGIS/$qgisDir/profiles/default/python/plugins"
+ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/.local/share/QGIS/$qgisDir/profiles/default/python/plugins/geolabel"</code></pre>
               </div>
               <div class="os-block">
                 <h4>Windows</h4>

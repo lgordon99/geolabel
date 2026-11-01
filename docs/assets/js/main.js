@@ -74,7 +74,7 @@
     });
   });
 
-  const reveal = document.querySelectorAll(".arch-block, .step, .flow-step, .page-link, .system-diagram");
+  const reveal = document.querySelectorAll(".arch-block, .step, .flow-step, .page-link, .system-diagram, .patchify-diagram");
   if (!reveal.length) return;
 
   if (!("IntersectionObserver" in window)) {
@@ -107,7 +107,7 @@
   );
 
   reveal.forEach((el, i) => {
-    if (el.classList.contains("system-diagram")) {
+    if (el.classList.contains("system-diagram") || el.classList.contains("patchify-diagram")) {
       diagramObserver.observe(el);
       return;
     }
