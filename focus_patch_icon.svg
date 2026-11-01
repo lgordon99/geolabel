@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="6.475 6.475 11.05 11.05">
+  <!-- 3x3 grid: smaller center cell; outer stubs = half of outer cell depth -->
+  <g fill="none" stroke="#727272" stroke-width="0.55" stroke-linecap="square">
+    <path d="M9.5 6.75v10.5"/>
+    <path d="M14.5 6.75v10.5"/>
+    <path d="M6.75 9.5h10.5"/>
+    <path d="M6.75 14.5h10.5"/>
+  </g>
+
+  <!-- pointer centered in middle patch (12, 12) -->
+  <g transform="translate(12 12) scale(0.38) translate(-11.35 -11.8)">
+    <path
+      d="M14.2 12.2 8.5 7.5l1.2 7.2 1.7-1.4 1.6 2.8 1.1-.6-1.7-2.8z"
+      fill="#ffffff"
+      stroke="#000000"
+      stroke-width="0.9"
+      stroke-linejoin="round"
+      stroke-linecap="round"/>
+  </g>
+</svg>

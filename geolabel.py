@@ -595,7 +595,7 @@ class GeoLABEL:
 
         ## PATCH FOCUS TOOL ##
         self.focus_patch_button = QToolButton()
-        self.focus_patch_button.setIcon(QIcon(os.path.join(os.path.dirname(__file__), 'focus_patch.svg')))
+        self.focus_patch_button.setIcon(QIcon(os.path.join(os.path.dirname(__file__), 'focus_patch_icon.svg')))
         self.focus_patch_button.setIconSize(QSize(24, 24))
         self.focus_patch_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.focus_patch_button.setCheckable(True)
