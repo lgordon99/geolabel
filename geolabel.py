@@ -27,7 +27,7 @@ from qgis.core import (
     QgsPointXY
 )
 from qgis.gui import QgsMapToolIdentifyFeature, QgsMapToolEmitPoint, QgsMapToolPan
-from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer, QEvent, QObject, QBuffer, QIODevice
+from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer, QEvent, QObject, QBuffer, QIODevice, QSize
 from qgis.PyQt.QtGui import QIcon, QColor, QFontMetrics, QKeySequence, QImage, QPainter, QPen
 from qgis.PyQt.QtWidgets import (
     QAction,
@@ -53,7 +53,8 @@ from qgis.PyQt.QtWidgets import (
     QRadioButton,
     QProgressBar,
     QShortcut,
-    QAbstractItemDelegate
+    QAbstractItemDelegate,
+    QToolButton
 )
 from rasterio.enums import MaskFlags, Resampling
 from rasterio.transform import from_origin
@@ -128,6 +129,12 @@ class FocusLineEdit(QLineEdit):
 
         self.setFocus(Qt.FocusReason.MouseFocusReason) # sets the focus to the window
 
+class _PatchFocusTool(QgsMapToolIdentifyFeature):
+    def __init__(self, canvas, on_feature):
+        super().__init__(canvas)
+        self.featureIdentified.connect(on_feature)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
 class _ResizeFilter(QObject):
     def __init__(self, on_resize):
         super().__init__()
@@ -160,22 +167,6 @@ class GeoLABEL:
         self.signals_connected = False
         self.mode = None
         self.box_style = 'QGroupBox { border: none; font-weight: bold; background-color: rgba(240, 240, 240, 0.8); border-radius: 4px; margin-top: 25px; }' # defines the style for section headers
-        # self.box_style = """
-        #     QGroupBox {
-        #         border: none;
-        #         font-weight: bold;
-        #         background-color: rgba(240, 240, 240, 0.8);
-        #         border-radius: 4px;
-        #         margin-top: 25px;
-        #     }
-        #     QGroupBox::title {
-        #         subcontrol-origin: margin;
-        #         subcontrol-position: top left;
-        #         left: 0;
-        #         padding: 0;
-        #         background-color: transparent;
-        #     }
-        # """
         self.button_style = "QPushButton { border: none; border-radius: 4px; padding: 6px 12px; background-color: #ffccf9 } QPushButton:hover { background-color: #faa2f4; } QPushButton:disabled { padding: 6px 12px; background-color: #ffccf9; }"
         self.dropdown_style = """
             QComboBox { 
@@ -602,6 +593,23 @@ class GeoLABEL:
         self.progress_bar.setMinimumWidth(320)
         self.progress_bar.setVisible(False)
 
+        ## PATCH FOCUS TOOL ##
+        self.focus_patch_button = QToolButton()
+        self.focus_patch_button.setIcon(QIcon(os.path.join(os.path.dirname(__file__), 'focus_patch.svg')))
+        self.focus_patch_button.setIconSize(QSize(24, 24))
+        self.focus_patch_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.focus_patch_button.setCheckable(True)
+        self.focus_patch_button.setToolTip('Click patch on map to focus on it')
+        self.focus_patch_button.setAttribute(Qt.WidgetAttribute.WA_MacSmallSize, False)
+        self.focus_patch_button.setAttribute(Qt.WidgetAttribute.WA_MacNormalSize, True)
+        self.focus_patch_button.setFont(self.start_labeling_button.font())
+        self.focus_patch_button.setStyleSheet(
+            'QToolButton { border: none; border-radius: 4px; padding: 1px 1px; background-color: #ffccf9; font-size: 13px; }'
+            'QToolButton:hover { background-color: #faa2f4; }'
+            'QToolButton:checked { background-color: #e879f9; border: 1px solid #c026d3; }'
+        )
+        self.focus_patch_button.toggled.connect(self._on_focus_patch_tool_toggled)
+
         ## PATCH ID & LABELS TABLE ##
         self.patch_table = QTableWidget()
         self.patch_table.setColumnCount(2)
@@ -609,13 +617,21 @@ class GeoLABEL:
         self.patch_table.verticalHeader().setVisible(False) # hides the vertical header (row numbers) of the table
         self.patch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents) # resizes the columns to fit their content
         self.patch_table.horizontalHeader().setStretchLastSection(False) # prevents the second column (label) from stretching to fill the remaining space
-        self.patch_table.setVisible(False)
         self.patch_table.itemChanged.connect(self._on_patch_label_changed)
         self.patch_table.itemClicked.connect(self._on_patch_cell_clicked)
         self.advance_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), self.panel)
         self.advance_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)  # works even when map has focus
         self.advance_shortcut.activated.connect(self._on_enter)
         self.advance_shortcut.setEnabled(False)  # enable only while labeling
+
+        ## PATCH TABLE + FOCUS BUTTON ROW ##
+        self.patch_table_container = QWidget()
+        patch_table_row = QHBoxLayout(self.patch_table_container)
+        patch_table_row.setContentsMargins(0, 0, 0, 0)
+        patch_table_row.addWidget(self.patch_table)
+        patch_table_row.addWidget(self.focus_patch_button, alignment=Qt.AlignmentFlag.AlignTop)
+        patch_table_row.addStretch()
+        self.patch_table_container.setVisible(False)
 
         ## SEGMENTATION CONTROLS ##
         self.segmentation_container = QWidget()
@@ -648,7 +664,7 @@ class GeoLABEL:
         labeling_layout.addWidget(self.progress_label)
         labeling_layout.addWidget(self.progress_bar)
         labeling_layout.addWidget(self.advance_label)
-        labeling_layout.addWidget(self.patch_table)
+        labeling_layout.addWidget(self.patch_table_container)
         labeling_layout.addWidget(self.segmentation_container)
         labeling_layout.addWidget(self.classify_button)
 
@@ -1243,7 +1259,7 @@ class GeoLABEL:
                             QgsExpressionContextUtils.removeProjectVariable(self.project, 'mode')
                             self.labeling_section.setVisible(False)
                             self.patch_table.setRowCount(0)
-                            self.patch_table.setVisible(False)
+                            self.patch_table_container.setVisible(False)
                             self.patch_labels = {}
                             self.patch_ids = []
                             self.patch_id_to_fid = {}
@@ -1771,285 +1787,6 @@ class GeoLABEL:
 
         return patches_exist
 
-    def _get_valid_window(self, src):
-        '''Returns the window of the raster in pixel space that contains all valid pixels.'''
-
-        if all(MaskFlags.all_valid in flags for flags in src.mask_flag_enums):
-            return Window(0, 0, src.width, src.height)
-
-        block_height = src.block_shapes[0][0] # height of the first block
-        bytes_per_row = src.width * (src.count * np.dtype(src.dtypes[0]).itemsize + 1)
-        rows_per_chunk = max(block_height, (256_000_000 // bytes_per_row) // block_height * block_height)
-        first_valid_row_in_tiff = None
-        first_valid_col_in_tiff = math.inf
-        last_valid_row_in_tiff = last_valid_col_in_tiff = -1
-        self.setup_progress_bar.setRange(0, src.height)
-        self.setup_progress_bar.setValue(0)
-        self.setup_progress_bar.setFormat(f'Scanning {os.path.basename(src.name)} (%p%)')
-        self.setup_progress_bar.setVisible(True)
-
-        for start_row in range(0, src.height, rows_per_chunk): # iterate over the raster in chunks
-            rows_in_current_chunk = min(rows_per_chunk, src.height - start_row) # can be less than rows_per_chunk for the end of the raster
-            valid_mask = src.dataset_mask(window=Window(0, start_row, src.width, rows_in_current_chunk)) # 255 is valid, 0 is invalid
-            valid_row_indices = np.flatnonzero(valid_mask.any(axis=1)) # row indices in the chunk with valid pixels
-
-            if valid_row_indices.size: # if there are valid pixels in the chunk
-                valid_col_indices = np.flatnonzero(valid_mask.any(axis=0)) # column indices in the chunk with valid pixels
-
-                if first_valid_row_in_tiff is None: # if this is the first chunk with valid pixels
-                    first_valid_row_in_tiff = start_row + valid_row_indices[0] # sets the first valid row in the raster to the first valid row in the current chunk
-
-                last_valid_row_in_tiff = start_row + valid_row_indices[-1] # sets the last valid row in the raster to the last valid row in the current chunk
-                first_valid_col_in_tiff = min(first_valid_col_in_tiff, valid_col_indices[0])
-                last_valid_col_in_tiff = max(last_valid_col_in_tiff, valid_col_indices[-1])
-
-            self.setup_progress_bar.setValue(start_row + rows_in_current_chunk)
-            QApplication.processEvents()
-
-        self.setup_progress_bar.setVisible(False)
-        QApplication.processEvents()
-
-        if first_valid_row_in_tiff is None: # if there are no valid pixels in the raster
-            return Window(0, 0, 0, 0)
-
-        return Window(col_off=first_valid_col_in_tiff,
-                      row_off=first_valid_row_in_tiff,
-                      width=last_valid_col_in_tiff - first_valid_col_in_tiff + 1,
-                      height=last_valid_row_in_tiff - first_valid_row_in_tiff + 1)
-
-    def _replace_tiff(self, site, tiff_source, tmp_path):
-        '''Replaces the original TIFF with the cropped and padded TIFF.'''
-
-        path = tiff_source.split('|')[0]
-        tiff_data = self.metadata[site]['tiffs'][tiff_source]
-        old_layer = tiff_data['layer']
-        layer_name = old_layer.name()
-        renderer = old_layer.renderer().clone()
-        group = self.root.findGroup(site)
-        node = group.findLayer(old_layer.id())
-        index = group.children().index(node)
-        error = None
-        self._replacing_tiffs = True
-
-        try:
-            self.interface.mapCanvas().stopRendering()
-            self.project.removeMapLayer(old_layer.id())
-            QApplication.processEvents()
-
-            for _ in range(20):
-                try:
-                    os.replace(tmp_path, path)
-                    error = None
-                    break
-                except PermissionError as e:
-                    error = e
-                    QApplication.processEvents()
-                    time.sleep(0.25)
-
-            if error and os.path.exists(tmp_path):
-                os.remove(tmp_path)
-
-            new_layer = QgsRasterLayer(path, layer_name, 'gdal')
-
-            if renderer:
-                new_layer.setRenderer(renderer)
-
-            if tiff_data['nan_value'] is not None:
-                new_layer.dataProvider().setUseSourceNoDataValue(1, True)
-                new_layer.dataProvider().setUserNoDataValue(1, [QgsRasterRange(tiff_data['nan_value'], tiff_data['nan_value'])])
-
-            self.project.addMapLayer(new_layer, False)
-            group.insertLayer(index, new_layer)
-        finally:
-            self._replacing_tiffs = False
-
-        tiff_data['layer'] = new_layer
-        del self.metadata[site]['tiffs'][tiff_source]
-        self.metadata[site]['tiffs'][new_layer.source()] = tiff_data
-        self._save_metadata()
-        QApplication.processEvents()
-
-        if error:
-            raise PermissionError(f'Could not overwrite {path} because another program is using it. Close it and try again.') from error
-
-    # def _patchify(self):
-    #     # VALIDATE PATCH SIZE
-    #     patch_size = self.patch_size_input.text().strip()
-
-    #     try:
-    #         patch_size = float(patch_size)
-    #         resolutions = set(self.metadata[site]['tiffs'][tiff_source]['resolution'] for site in self.metadata for tiff_source in self.metadata[site]['tiffs'])
-
-    #         if patch_size <= 0 or any((patch_size / res) % 1 != 0 for res in resolutions):
-    #             if patch_size <= 0:
-    #                 self.patch_size_error_message.setText('Patch size must be positive.')
-    #             else:
-    #                 self.patch_size_error_message.setText('Patch size must be divisible by all resolutions.')
-
-    #             self.patch_size_error_message.setVisible(True)
-    #             return
-    #     except Exception as e:
-    #         self.patch_size_error_message.setText(f'Patch size must be a number. {e}')
-    #         self.patch_size_error_message.setVisible(True)
-    #         return
-
-    #     self.patch_size_error_message.setVisible(False)
-    #     self.patch_size = float(patch_size)
-    #     QgsExpressionContextUtils.setProjectVariable(self.project, 'patch_size', str(self.patch_size))
-    #     self.site_patch_ids = {site: [] for site in self.metadata} # initializes a dictionary to store patch IDs for each site separately
-    #     site_features = {}
-
-    #     if self.domain_knowledge_yes.isChecked():
-    #         all_rank_indices = []
-
-    #     self.site_patch_layers = {site: None for site in self.metadata} # initializes a dictionary to store the patch layers for each site separately
-    #     self.site_segmentation_layers = {site: None for site in self.metadata}
-    #     self.site_patch_ranks = {site: [] for site in self.metadata} # initializes a dictionary to store the ranks for each site separately
-    #     patch_id = 0 # initializes patch ID counter to ensure unique IDs across all sites
-
-    #     for site in self.metadata:
-    #         # GET EXTENT OF VALID DATA ACROSS ALL TIFFS IN THE SITE
-    #         QApplication.processEvents()
-    #         extent_left = extent_bottom = math.inf # geographic coordinates
-    #         extent_right = extent_top = -math.inf # geographic coordinates
-
-    #         for tiff_source in self.metadata[site]['tiffs']:
-    #             with rasterio.open(tiff_source.split('|')[0]) as src:
-    #                 valid_window = self._get_valid_window(src) # pixel space
-
-    #                 if valid_window.width == 0 or valid_window.height == 0: # if there is no valid data in the TIFF
-    #                     continue
-
-    #                 left, bottom, right, top = bounds(valid_window, src.transform) # converts the window from pixel coordinates to geographic coordinates
-
-    #             extent_left = min(extent_left, left) # geographic coordinates
-    #             extent_bottom = min(extent_bottom, bottom) # geographic coordinates
-    #             extent_right = max(extent_right, right) # geographic coordinates
-    #             extent_top = max(extent_top, top) # geographic coordinates
-
-    #         # ROUND THE SITE EXTENT OUTWARD
-    #         extent_left = math.floor(extent_left / self.patch_size) * self.patch_size
-    #         extent_right = math.ceil(extent_right / self.patch_size) * self.patch_size
-    #         extent_bottom = math.floor(extent_bottom / self.patch_size) * self.patch_size
-    #         extent_top = math.ceil(extent_top / self.patch_size) * self.patch_size
-    #         QgsMessageLog.logMessage(f'{site} extent: (left: {extent_left}, bottom: {extent_bottom}, right: {extent_right}, top: {extent_top})', 'GeoLABEL', Qgis.Info)
-    #         QApplication.processEvents()
-
-    #         # CROP AND PAD TIFFS TO MATCH EXTENT
-    #         for tiff_source, tiff_data in list(self.metadata[site]['tiffs'].items()):
-    #             path = tiff_source.split('|')[0]
-    #             resolution = tiff_data['resolution']
-    #             output_width = round((extent_right - extent_left) / resolution)
-    #             output_height = round((extent_top - extent_bottom) / resolution)
-    #             block = max(16, min(2048, output_width, output_height))
-    #             tmp_path = path + '.tmp.tif'
-
-    #             with rasterio.open(path, 'r') as src:
-    #                 output_origin_x = round((extent_left - src.bounds.left) / resolution) # x coordinate of the output origin in the input raster in pixels
-    #                 output_origin_y = round((src.bounds.top - extent_top) / resolution) # y coordinate of the output origin in the input raster in pixels
-
-    #                 if (output_width, output_height, output_origin_x, output_origin_y) == (src.width, src.height, 0, 0): # if the output shape is the same as the input shape
-    #                     continue # nothing to crop or pad
-
-    #                 QgsMessageLog.logMessage(f'{os.path.basename(path)} output shape: ({src.count}, {output_height}, {output_width})', 'GeoLABEL', Qgis.Info)
-    #                 profile = src.profile.copy()
-    #                 profile.update(width=output_width,
-    #                                height=output_height,
-    #                                transform=rasterio.transform.from_origin(extent_left, extent_top, resolution, resolution),
-    #                                tiled=True,
-    #                                blockxsize=block,
-    #                                blockysize=block,
-    #                                driver='GTiff',
-    #                             #    compress='DEFLATE',
-    #                             #    predictor=3 if np.issubdtype(np.dtype(src.dtypes[0]), np.floating) else 2,
-    #                                BIGTIFF='IF_SAFER')
-
-    #                 self.setup_progress_bar.setRange(0, output_height)
-    #                 self.setup_progress_bar.setValue(0)
-    #                 self.setup_progress_bar.setFormat(f'Aligning {os.path.basename(path)} (%p%)')
-    #                 self.setup_progress_bar.setVisible(True)
-
-    #                 with rasterio.open(tmp_path, 'w', **profile) as dst:
-    #                     for _, dst_block_window in dst.block_windows(1): # iterate over the output raster in blocks
-    #                         # window in the input raster that corresponds to the current block in the output raster in pixels
-    #                         src_block_window = Window(col_off=dst_block_window.col_off + output_origin_x, # left column
-    #                                                   row_off=dst_block_window.row_off + output_origin_y, # top row
-    #                                                   width=dst_block_window.width,
-    #                                                   height=dst_block_window.height)
-    #                         src_block_window_is_inside_raster = src_block_window.col_off >= 0 and src_block_window.row_off >= 0 and src_block_window.col_off + src_block_window.width <= src.width and src_block_window.row_off + src_block_window.height <= src.height
-
-    #                         if src_block_window_is_inside_raster:
-    #                             block_data = src.read(window=src_block_window) # reads the block from the input raster
-    #                         else:
-    #                             block_data = src.read(window=src_block_window, boundless=True, fill_value=src.nodata) # reads the block from the input raster and fills the edges with the nodata value
-
-    #                         dst.write(block_data, window=dst_block_window) # writes the block to the output raster
-    #                         rows_written = dst_block_window.row_off + dst_block_window.height
-
-    #                         if rows_written != self.setup_progress_bar.value():
-    #                             self.setup_progress_bar.setValue(rows_written)
-    #                             QApplication.processEvents()
-
-    #             self._replace_tiff(site, tiff_source, tmp_path) # replaces the original TIFF with the cropped and padded TIFF
-    #             self.setup_progress_bar.setVisible(False)
-
-    #         # CREATE FEATURES FOR EACH PATCH
-    #         self.setup_status_label.setText(f'Creating {site} patches...')
-    #         self.setup_status_label.setVisible(True)
-    #         QApplication.processEvents()
-
-    #         start_x = extent_left
-    #         start_y = extent_top
-    #         features = []
-
-    #         for current_row in range(int(math.ceil((start_y - extent_bottom) / self.patch_size))):
-    #             y = start_y - current_row * self.patch_size
-
-    #             for current_column in range(int(math.ceil((extent_right - start_x) / self.patch_size))):
-    #                 x = start_x + current_column * self.patch_size
-    #                 feature = QgsFeature()
-    #                 feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(x, y - self.patch_size, x + self.patch_size, y)))
-    #                 features.append(feature)
-
-    #         features = self._remove_no_data_patches(site, features) # removes patches that contain > 50% no data
-    #         site_features[site] = features
-    #         self.site_patch_ids[site] = list(range(patch_id, patch_id + len(features))) # stores the patch IDs for the current site in the site_patch_ids dictionary
-    #         rank_indices = []
-
-    #         # CALCULATE RANKS IF DOMAIN KNOWLEDGE IS ENABLED
-    #         if self.domain_knowledge_yes.isChecked():
-    #             domain_knowledge_modality = self.domain_knowledge_modality_dropdown.currentText()
-    #             domain_knowledge_modality_tiff_source = next((tiff_source for tiff_source in self.metadata[site]['tiffs'].keys() if self.metadata[site]['tiffs'][tiff_source]['modality'] == domain_knowledge_modality))
-    #             selected_band = self.metadata[site]['tiffs'][domain_knowledge_modality_tiff_source]['selected_bands'][0]
-
-    #             with rasterio.open(domain_knowledge_modality_tiff_source) as src:
-    #                 raster_window = Window(0, 0, src.width, src.height)
-    #                 raster_bounds = src.bounds
-
-    #                 for feature in features:
-    #                     patch = feature.geometry().boundingBox()
-    #                     patch_right = patch.xMaximum()
-    #                     patch_left = patch.xMinimum()
-    #                     patch_top = patch.yMaximum()
-    #                     patch_bottom = patch.yMinimum()
-
-    #                     # check if the patch is outside the raster bounds
-    #                     if (patch_right <= raster_bounds.left or patch_left >= raster_bounds.right or patch_top <= raster_bounds.bottom or patch_bottom >= raster_bounds.top):
-    #                         rank_indices.append(-1)
-    #                         continue
-
-    #                     patch_window = from_bounds(patch_left, patch_bottom, patch_right, patch_top, src.transform)
-    #                     array = src.read(selected_band, window=patch_window.intersection(raster_window), masked=True)
-
-    #                     if array.count() == 0: # if the raster contains only NaNs in the patch
-    #                         rank_indices.append(-1)
-    #                     else:
-    #                         rank_indices.append(float(array.max() - array.min()))
-
-    #             all_rank_indices.extend(rank_indices)
-
-            # patch_id += len(features)
-
     def _patchify(self):
         # 1. VALIDATE PATCH SIZE
         patch_size_str = self.patch_size_input.text().strip()
@@ -2086,38 +1823,44 @@ class GeoLABEL:
         for site in self.metadata:
             QApplication.processEvents()
 
-            # 2. FAST EXTENT CALCULATION (Uses raster bounds directly, or _get_valid_window if needed)
+            # 2. FAST EXTENT CALCULATION (uses raster bounds directly)
             extent_left = extent_bottom = math.inf
             extent_right = extent_top = -math.inf
 
             for tiff_source in self.metadata[site]['tiffs']:
                 with rasterio.open(tiff_source.split('|')[0]) as src:
-                    # Tip: Using src.bounds directly is instant. Only use _get_valid_window 
-                    # if your rasters have huge empty NoData collars you want to trim.
                     extent_left = min(extent_left, src.bounds.left)
                     extent_bottom = min(extent_bottom, src.bounds.bottom)
                     extent_right = max(extent_right, src.bounds.right)
                     extent_top = max(extent_top, src.bounds.top)
 
-            # Snap extent outward to clean multiples of patch_size
-            extent_left = math.floor(extent_left / self.patch_size) * self.patch_size
-            extent_right = math.ceil(extent_right / self.patch_size) * self.patch_size
-            extent_bottom = math.floor(extent_bottom / self.patch_size) * self.patch_size
-            extent_top = math.ceil(extent_top / self.patch_size) * self.patch_size
+            # # Snap extent outward to clean multiples of patch_size
+            # extent_left = math.floor(extent_left / self.patch_size) * self.patch_size
+            # extent_right = math.ceil(extent_right / self.patch_size) * self.patch_size
+            # extent_bottom = math.floor(extent_bottom / self.patch_size) * self.patch_size
+            # extent_top = math.ceil(extent_top / self.patch_size) * self.patch_size
 
-            num_patch_rows = int(round((extent_top - extent_bottom) / self.patch_size))
-            num_patch_cols = int(round((extent_right - extent_left) / self.patch_size))
+            # num_patch_rows = int(round((extent_top - extent_bottom) / self.patch_size))
+            # num_patch_cols = int(round((extent_right - extent_left) / self.patch_size))
 
-            # 3. VECTORIZED NO-DATA FILTERING (Replaces CROP/PAD and _remove_no_data_patches)
+            # Keep exact top-left corner of the valid data (tightest fit, no wasted left/top padding)
+            num_patch_cols = math.ceil((extent_right - extent_left) / self.patch_size)
+            num_patch_rows = math.ceil((extent_top - extent_bottom) / self.patch_size)
+
+            # Extend right and bottom just enough to make full patches
+            extent_right = extent_left + num_patch_cols * self.patch_size
+            extent_bottom = extent_top - num_patch_rows * self.patch_size
+
+            # 3. VECTORIZED NO-DATA FILTERING
             # Boolean grid tracking which patches have >= 50% valid pixels in at least one modality
             keep_patch_grid = np.zeros((num_patch_rows, num_patch_cols), dtype=bool)
 
             for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
                 path = tiff_source.split('|')[0]
                 res = tiff_data['resolution']
-                p_px = int(round(self.patch_size / res)) # patch size in pixels for this resolution
-                out_w = num_patch_cols * p_px
-                out_h = num_patch_rows * p_px
+                patch_size_pixels = int(round(self.patch_size / res)) # patch size in pixels for this resolution
+                out_width = num_patch_cols * patch_size_pixels
+                out_height = num_patch_rows * patch_size_pixels
                 aligned_transform = from_origin(extent_left, extent_top, res, res)
 
                 self.setup_progress_bar.setRange(0, num_patch_rows)
@@ -2127,24 +1870,17 @@ class GeoLABEL:
 
                 with rasterio.open(path) as src:
                     # WarpedVRT aligns the grid origin and pads out-of-bounds in RAM without writing to disk!
-                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_w, height=out_h, resampling=Resampling.nearest) as vrt:
-                        # Process in strips of patch rows (~64MB chunks)
-                        patch_rows_per_chunk = max(1, (64_000_000 // (out_w * 1)) // p_px)
-                        
-                        for r_idx in range(0, num_patch_rows, patch_rows_per_chunk):
-                            r_count = min(patch_rows_per_chunk, num_patch_rows - r_idx)
-                            win = Window(0, r_idx * p_px, out_w, r_count * p_px)
-                            
-                            # dataset_mask returns 2D mask (255=valid, 0=nodata) across all bands
-                            mask_chunk = vrt.dataset_mask(window=win) > 0
-                            
-                            # Reshape 2D pixel mask into 4D blocks: (r_count, p_px, num_patch_cols, p_px)
-                            reshaped = mask_chunk.reshape(r_count, p_px, num_patch_cols, p_px)
-                            valid_ratios = reshaped.mean(axis=(1, 3)) # Shape: (r_count, num_patch_cols)
-                            
-                            keep_patch_grid[r_idx : r_idx + r_count, :] |= (valid_ratios >= 0.5)
-                            
-                            self.setup_progress_bar.setValue(r_idx + r_count)
+                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_width, height=out_height, resampling=Resampling.nearest) as vrt:
+                        # Process in strips of patch rows (~256MB chunks)
+                        patch_rows_per_chunk = max(1, (256_000_000 // (out_width * 1)) // patch_size_pixels)
+
+                        for patch_row_idx in range(0, num_patch_rows, patch_rows_per_chunk):
+                            patch_row_count = min(patch_rows_per_chunk, num_patch_rows - patch_row_idx)
+                            window = Window(col_off=0, row_off=patch_row_idx * patch_size_pixels, width=out_width, height=patch_row_count * patch_size_pixels)
+                            pixel_mask = vrt.dataset_mask(window=window) > 0 # 2D mask (255=valid, 0=nodata) across all bands
+                            patch_mask = pixel_mask.reshape(patch_row_count, patch_size_pixels, num_patch_cols, patch_size_pixels).mean(axis=(1, 3)) # (patch_row_count, num_patch_cols)
+                            keep_patch_grid[patch_row_idx : patch_row_idx + patch_row_count] |= (patch_mask >= 0.5)
+                            self.setup_progress_bar.setValue(patch_row_idx + patch_row_count)
                             QApplication.processEvents()
 
             self.setup_progress_bar.setVisible(False)
@@ -2156,25 +1892,23 @@ class GeoLABEL:
                 dk_path = dk_source.split('|')[0]
                 dk_res = self.metadata[site]['tiffs'][dk_source]['resolution']
                 dk_band = self.metadata[site]['tiffs'][dk_source]['selected_bands'][0]
-                p_px = int(round(self.patch_size / dk_res))
-                out_w, out_h = num_patch_cols * p_px, num_patch_rows * p_px
+                patch_size_pixels = int(round(self.patch_size / dk_res))
+                out_width, out_height = num_patch_cols * patch_size_pixels, num_patch_rows * patch_size_pixels
                 aligned_transform = from_origin(extent_left, extent_top, dk_res, dk_res)
 
                 rank_grid = np.full((num_patch_rows, num_patch_cols), -1.0, dtype=np.float64)
 
                 with rasterio.open(dk_path) as src:
-                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_w, height=out_h, resampling=Resampling.bilinear) as vrt:
-                        patch_rows_per_chunk = max(1, (64_000_000 // (out_w * 4)) // p_px)
-                        for r_idx in range(0, num_patch_rows, patch_rows_per_chunk):
-                            r_count = min(patch_rows_per_chunk, num_patch_rows - r_idx)
-                            win = Window(0, r_idx * p_px, out_w, r_count * p_px)
-                            
+                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_width, height=out_height, resampling=Resampling.nearest) as vrt:
+                        patch_rows_per_chunk = max(1, (64_000_000 // (out_width * 4)) // patch_size_pixels)
+                        for patch_row_idx in range(0, num_patch_rows, patch_rows_per_chunk):
+                            patch_row_count = min(patch_rows_per_chunk, num_patch_rows - patch_row_idx)
+                            win = Window(0, patch_row_idx * patch_size_pixels, out_width, patch_row_count * patch_size_pixels)
                             data = vrt.read(dk_band, window=win, masked=True)
-                            reshaped = data.reshape(r_count, p_px, num_patch_cols, p_px)
-                            
+                            reshaped = data.reshape(patch_row_count, patch_size_pixels, num_patch_cols, patch_size_pixels)
                             # Compute (max - min) across the pixel axes (1, 3) for every patch simultaneously
                             ptp = reshaped.max(axis=(1, 3)) - reshaped.min(axis=(1, 3))
-                            rank_grid[r_idx : r_idx + r_count, :] = np.ma.filled(ptp, -1.0)
+                            rank_grid[patch_row_idx : patch_row_idx + patch_row_count, :] = np.ma.filled(ptp, -1.0)
                             QApplication.processEvents()
 
             # 5. CREATE QgsFeatures ONLY FOR VALID PATCHES
@@ -2269,45 +2003,6 @@ class GeoLABEL:
         self.active_learning_strategy_container.setVisible(True)
         self.setup_status_label.setVisible(False)
         QTimer.singleShot(0, lambda: setattr(self, '_replacing_patches', False))
-
-    def _remove_no_data_patches(self, site, features):
-        filtered_features = []
-        open_tiffs = [rasterio.open(tiff_source.split('|')[0]) for tiff_source in self.metadata[site]['tiffs'].keys()] # opens all TIFF layers for the site using rasterio and stores the open dataset objects in a list for efficient access during patch filtering
-        total_patches = len(features)
-        self.setup_progress_bar.setRange(0, total_patches)
-        self.setup_progress_bar.setValue(0)
-        self.setup_progress_bar.setFormat(f'Removing no data patches for {site} (%p%)')
-        self.setup_progress_bar.setVisible(True)
-        self.setup_status_label.setVisible(False)
-        QApplication.processEvents()
-
-        for i, feature in enumerate(features):
-            bbox = feature.geometry().boundingBox()
-            keep_patch = False
-
-            for src in open_tiffs:                
-                window = from_bounds(bbox.xMinimum(), bbox.yMinimum(), bbox.xMaximum(), bbox.yMaximum(), src.transform)
-                masks = src.read_masks(window=window, boundless=True)
-                valid_mask = np.any(masks > 0, axis=0)
-                valid_ratio = np.count_nonzero(valid_mask) / valid_mask.size
-
-                if valid_ratio >= 0.5:
-                    keep_patch = True
-                    break
-
-            if keep_patch:
-                filtered_features.append(feature)
-
-            if i % 100 == 0 or i + 1 == total_patches:
-                self.setup_progress_bar.setValue(i)
-                QApplication.processEvents()
-
-        for src in open_tiffs:
-            src.close()
-
-        self.setup_progress_bar.setVisible(False)
-
-        return filtered_features
 
     def _populate_patch_table(self):
         self.labeling_section.adjustSize()
@@ -2409,7 +2104,7 @@ class GeoLABEL:
 
     def _reset_labeling_ui_for_mode_switch(self):
         self.start_labeling_button.setVisible(True)
-        self.patch_table.setVisible(False)
+        self.patch_table_container.setVisible(False)
         self.labeling_instructions_label.setVisible(False)
         self.progress_label.setVisible(False)
         self.progress_bar.setVisible(False)
@@ -2417,6 +2112,7 @@ class GeoLABEL:
         self.segmentation_container.setVisible(False)
         self.advance_shortcut.setEnabled(False)
         self.advance_label.setVisible(False)
+        self.focus_patch_button.setChecked(False)
 
     def _on_mode_changed(self, text):
         if self.mode == 'Local':
@@ -2498,8 +2194,15 @@ class GeoLABEL:
 
             self.awaiting_remote_base_dir = False
             response = requests.post('http://localhost:9000/ssh_respond', json={'response': self.ssh_response_input.text()}, stream=True)
+            self.ssh_prompt_container.setVisible(False)
             self.ssh_response_input.clear()
-            self.setup_status_label.setText('Authenticating with the remote server...')
+            self.login_button.setText('Login')
+
+            if getattr(self, 'remote_base_dir', None):
+                self.setup_status_label.setText(f'Using remote base directory: {self.remote_base_dir}')
+            else:
+                self.setup_status_label.setText('Authenticating with the remote server...')
+
             self.setup_status_label.setVisible(True)
             self.setup_progress_bar.setVisible(False)
             QApplication.processEvents()
@@ -2525,8 +2228,10 @@ class GeoLABEL:
         for line in response.iter_lines():
             if line:
                 data = json.loads(line.decode('utf-8'))
-                scroll_bar = self.panel.widget().verticalScrollBar()
-                scroll_bar.setValue(scroll_bar.maximum())
+
+                if getattr(self, 'panel', None) is not None:
+                    scroll_bar = self.panel.widget().verticalScrollBar()
+                    scroll_bar.setValue(scroll_bar.maximum())
 
                 if 'step' in data:
                     self.awaiting_ssh_response = False
@@ -2615,7 +2320,7 @@ class GeoLABEL:
 
         self.progress_label.setVisible(True)
         self.labeling_instructions_label.setVisible(True)
-        self.patch_table.setVisible(True)
+        self.patch_table_container.setVisible(True)
         self.classify_button.setVisible(True)
         self.advance_shortcut.setEnabled(True)
         self._get_batch() # loads the first batch of patches to label
@@ -2937,7 +2642,7 @@ class GeoLABEL:
         self.patch_table.blockSignals(True)
         item.setData(Qt.ItemDataRole.UserRole, label_value) # stores the last valid value in UserRole data
         self.patch_table.blockSignals(False)
-        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()}/{self.num_patches}')
         site = self._get_site_for_patch(patch_id) # retrieves the site for the patch
         fid = self.patch_id_to_fid[patch_id] # retrieves the feature ID for the patch
         self.site_patch_layers[site].startEditing() # starts editing the site GeoJSON layer
@@ -3049,18 +2754,33 @@ class GeoLABEL:
     def _on_patch_cell_clicked(self, item):
         self._focus_patch(int(self.patch_table.item(item.row(), 0).text()))
 
-    # def _on_patch_selected(self, feature):
-    #     self.patches_layer.selectByIds([feature.id()])  # selects the feature in the layer based on its internal ID
-    #     patch_id = feature['patch_id']
-    #     self.patch_table.selectRow(patch_id)  # Select the corresponding row in the table based on patch_id
-    #     self.patch_table.scrollToItem(self.patch_table.item(patch_id, 0))
+    def _on_focus_patch_tool_toggled(self, checked):
+        canvas = self.interface.mapCanvas()
+        if not checked:
+            if getattr(self, 'patch_focus_tool', None) and canvas.mapTool() == self.patch_focus_tool:
+                canvas.setMapTool(QgsMapToolPan(canvas))
+            return
+        self._deactivate_segmentation_prompt_tool()
+        self.patch_focus_tool = _PatchFocusTool(canvas, self._on_patch_feature_identified)
+        # Identify against all site patch layers (or setLayer for the active site)
+        layers = [l for l in self.site_patch_layers.values() if l is not None]
+        if not layers:
+            self.focus_patch_button.setChecked(False)
+            return
+        self.patch_focus_tool.setLayer(layers[0])  # or cycle / use active site
+        # For multiple sites, prefer QgsMapToolIdentify and pick VectorLayer results
+        canvas.setMapTool(self.patch_focus_tool)
+
+    def _on_patch_feature_identified(self, feature):
+        self._focus_patch(int(feature['patch_id']))
 
     def _focus_patch(self, patch_id):
-        QgsMessageLog.logMessage(f'Focusing on patch ID: {patch_id}', 'GeoLABEL', Qgis.Info)
         previous_focused_patch_id = QgsExpressionContextUtils.projectScope(self.project).variable('focused_patch_id')
 
         if previous_focused_patch_id is not None and int(previous_focused_patch_id) != patch_id:
             self._remove_highlight(int(previous_focused_patch_id))
+
+        QgsMessageLog.logMessage(f'Focusing on patch ID: {patch_id}', 'GeoLABEL', Qgis.Info)
 
         site = self._get_site_for_patch(patch_id)
         feature = self.site_patch_layers[site].getFeature(self.patch_id_to_fid[patch_id]) # retrieves the feature for the patch ID from the corresponding site patch layer using the mapping of patch_id to feature ID
@@ -3081,6 +2801,7 @@ class GeoLABEL:
         self.patch_table.item(patch_id, 1).setBackground(light_blue)  # Update the background color of the second column (label) of the row
         self.patch_table.blockSignals(was_blocked)
         QgsExpressionContextUtils.setProjectVariable(self.project, 'focused_patch_id', feature['patch_id']) # sets the focused patch ID variable for the data-defined renderer
+        self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
         self.site_patch_layers[site].triggerRepaint()
 
         if self.patch_labels[patch_id] == 1:
@@ -3095,6 +2816,9 @@ class GeoLABEL:
             editor.selectAll()
 
     def _activate_segmentation_prompt_tool(self):
+        self.focus_patch_button.blockSignals(True)
+        self.focus_patch_button.setChecked(False)
+        self.focus_patch_button.blockSignals(False)
         canvas = self.interface.mapCanvas()
         self.segmentation_prompt_tool = _SegmentationPromptTool(canvas, self._on_segmentation_prompt_clicked)
         canvas.setMapTool(self.segmentation_prompt_tool)
@@ -3358,7 +3082,7 @@ class GeoLABEL:
 
     def _remove_highlight(self, patch_id):
         QgsMessageLog.logMessage(f'Removing highlight from patch ID: {patch_id}', 'GeoLABEL', Qgis.Info)
-        self._set_patch_row_color(patch_id, int(self.patch_table.item(patch_id, 1).text()))
+        self._set_patch_row_color(patch_id, self.patch_labels[patch_id])
 
         QgsExpressionContextUtils.removeProjectVariable(self.project, 'focused_patch_id') # removes the focused patch variable to reset the state before focusing on a new patch
         self.site_patch_layers[self._get_site_for_patch(patch_id)].triggerRepaint() # triggers a repaint of the patches layer for the site of the previously focused patch to remove the highlight
@@ -3553,7 +3277,7 @@ class GeoLABEL:
         self.labeling_instructions_label.setVisible(False)
         self.progress_label.setVisible(False)
         self.progress_bar.setVisible(False)
-        self.patch_table.setVisible(False)
+        self.patch_table_container.setVisible(False)
         self.segmentation_container.setVisible(False)
         self.current_segmentation_patch_id = None
         self.segmentation_prompt_point = None
