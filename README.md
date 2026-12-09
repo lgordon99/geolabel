@@ -1,8 +1,8 @@
 # GeoLABEL
 
-Active learning for labeling multimodal remote sensing imagery in QGIS.
+Multimodal Active Learning for Annotating Remote Sensing Imagery in QGIS.
 
-> **Note:** GeoLABEL is still in development, so expect rough edges and changes. If something doesn't work, please [open an issue](https://github.com/lgordon99/geolabel/issues) (see [Support](#support)).
+> **Note:** GeoLABEL is still in development. If something doesn't work, please [open an issue](https://github.com/lgordon99/geolabel/issues) (see [Support](#support)).
 
 **Requirements:** QGIS 3.x or 4.x (tested with 3.44+), Python 3.9+, macOS / Linux / Windows.  
 **Repo:** https://github.com/lgordon99/geolabel
@@ -153,16 +153,6 @@ Main pieces:
 - `remote_tasks.py` — runs `raster_operations` tasks on the HPC inside a Slurm job  
 - `run_remote_backend.sh` — Slurm script on the compute node  
 - `remote_runtime.sh` / `setup_remote_tasks_env.sh` — shared Python/uv bootstrap and the HPC task environment  
-
-## Project site
-
-Academic project pages live in `docs/` (GitHub Pages).
-
-1. On GitHub: **Settings → Pages → Build and deployment**
-2. Source: **Deploy from a branch**
-3. Branch: `main` / folder: `/docs`
-
-Site URL: https://lgordon99.github.io/geolabel/
 
 ## Support
 
