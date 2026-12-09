@@ -74,7 +74,7 @@
             <div class="flow-copy">
               <p class="flow-index">03</p>
               <h3>Organize sites and modalities</h3>
-              <p>Add raster layers and group them into sites. Assign modality, selected bands, and related metadata in the site tables so the backend knows how to stack each patch.</p>
+              <p>Add raster layers and group them into sites. Assign modality, selected bands, and related metadata in the site tables so the backend knows how to stack each patch. Rasters that already live on an HPC can be added with <strong>Add remote TIFFs</strong>, through the RemoteRaster plugin, which shows them as tiles drawn on the cluster; later steps run as Slurm jobs next to the data instead of copying it.</p>
             </div>
             <figure class="flow-media">
               <span class="flow-placeholder">Add screenshot<br><code>workflow/03-sites-modalities.png</code></span>
@@ -153,15 +153,15 @@
                 </defs>
 
                 <g transform="translate(0 -32)">
-                <!-- Arrows (panels ox=30,270,510,750,990; gap 60) -->
-                <line x1="222" y1="200" x2="239" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
-                <polygon points="239,195.5 248,200 239,204.5" fill="#156875"/>
-                <line x1="462" y1="200" x2="479" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
-                <polygon points="479,195.5 488,200 479,204.5" fill="#156875"/>
-                <line x1="702" y1="200" x2="719" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
-                <polygon points="719,195.5 728,200 719,204.5" fill="#156875"/>
-                <line x1="942" y1="200" x2="959" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
-                <polygon points="959,195.5 968,200 959,204.5" fill="#156875"/>
+                <!-- Arrows (panels ox=30,270,510,750,990; gap 60; centered in each gap) -->
+                <line x1="227" y1="200" x2="244" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
+                <polygon points="244,195.5 253,200 244,204.5" fill="#156875"/>
+                <line x1="467" y1="200" x2="484" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
+                <polygon points="484,195.5 493,200 484,204.5" fill="#156875"/>
+                <line x1="707" y1="200" x2="724" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
+                <polygon points="724,195.5 733,200 724,204.5" fill="#156875"/>
+                <line x1="947" y1="200" x2="964" y2="200" stroke="#156875" stroke-width="2.5" stroke-linecap="butt"/>
+                <polygon points="964,195.5 973,200 964,204.5" fill="#156875"/>
 
                 <!-- Shared geometry (local): union 18,104 111×153; A 33,104 96×120; B 18,145 96×112; patch grid 18,104 144×192 -->
                 <!-- Panel 1: site TIFF extents (ox=30) — native pixel grids -->
@@ -174,9 +174,9 @@
                   <rect x="48" y="145" width="96" height="112" fill="#f8dce6" stroke="#cc94a6" stroke-width="0.7" opacity="0.9"/>
                   <use href="#pf-pixels-b" x="48" y="145"/>
                   <rect x="48" y="104" width="111" height="153" fill="none" stroke="#142428" stroke-width="2.5"/>
-                  <text x="103.5" y="270" text-anchor="middle" fill="#142428" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">union</text>
-                  <text x="120" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Axis-aligned bounding box</text>
-                  <text x="120" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">of all TIFF extents</text>
+                  <text x="103.5" y="270" text-anchor="middle" fill="#142428" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="500">union</text>
+                  <text x="120" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Axis-aligned bounding box</text>
+                  <text x="120" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">of all TIFF extents</text>
                 </g>
 
                 <!-- Panel 2: extend to patch grid (ox=270) — native pixels misaligned with patch grid -->
@@ -197,9 +197,9 @@
                     <line x1="288" y1="248" x2="432" y2="248"/>
                   </g>
                   <rect x="288" y="104" width="144" height="192" fill="none" stroke="#c17a2e" stroke-width="2.5"/>
-                  <text x="360" y="96" text-anchor="middle" fill="#c17a2e" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="500">patch grid</text>
-                  <text x="360" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Extend so that height &amp; width</text>
-                  <text x="360" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">are multiples of patch size</text>
+                  <text x="360" y="96" text-anchor="middle" fill="#c17a2e" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">patch grid</text>
+                  <text x="360" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Extend so that height &amp; width</text>
+                  <text x="360" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">are multiples of patch size</text>
                 </g>
 
                 <!-- Panel 3: WarpedVRT align (ox=510) — pixels + coverage snapped to patch-grid origin -->
@@ -225,8 +225,8 @@
                   <line x1="520" y1="143" x2="520" y2="148" stroke="#cc94a6" stroke-width="1.5"/>
                   <polygon points="517,147 523,147 520,153" fill="#cc94a6"/>
                   <rect x="528" y="104" width="144" height="192" fill="none" stroke="#c17a2e" stroke-width="2.5"/>
-                  <text x="600" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Shift each TIFF by ≤ ½ pixel</text>
-                  <text x="600" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">onto the shared patch grid</text>
+                  <text x="600" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Shift each TIFF by ≤ ½ pixel</text>
+                  <text x="600" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">onto the shared patch grid</text>
                 </g>
 
                 <!-- Panel 4: WarpedVRT validity scan (ox=750) -->
@@ -252,8 +252,8 @@
                     <rect x="864" y="248" width="48" height="48" fill="url(#nodata-hatch)"/>
                   </g>
                   <rect x="768" y="104" width="144" height="192" fill="none" stroke="#c17a2e" stroke-width="2.5"/>
-                  <text x="840" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Keep if patch has ≥50%</text>
-                  <text x="840" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">valid pixels in any modality</text>
+                  <text x="840" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Keep if patch has ≥50%</text>
+                  <text x="840" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">valid pixels in any modality</text>
                 </g>
 
                 <!-- Panel 5: kept patch features (ox=990) -->
@@ -282,26 +282,26 @@
                     <rect x="1056" y="200" width="48" height="48" fill="#f5e6d3" stroke="#c17a2e" stroke-width="2"/>
                     <text x="1080" y="230" text-anchor="middle" fill="#8a5520" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="600">7</text>
                   </g>
-                  <text x="1080" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Assign IDs to valid patches</text>
-                  <text x="1080" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">and save as GeoJSON</text>
+                  <text x="1080" y="322" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Assign IDs to valid patches</text>
+                  <text x="1080" y="340" text-anchor="middle" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">and save as GeoJSON</text>
                 </g>
 
                 <!-- Legend (single row, centered in 1200 viewBox) -->
                 <g transform="translate(128 372)">
                   <rect x="0" y="0" width="14" height="14" fill="#b8e4e8" stroke="#74aab0" stroke-width="0.7"/>
-                  <text x="20" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Modality A raster</text>
+                  <text x="20" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Modality A raster</text>
                   <rect x="140" y="0" width="14" height="14" fill="#f8dce6" stroke="#cc94a6" stroke-width="0.7"/>
-                  <text x="160" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Modality B raster</text>
+                  <text x="160" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Modality B raster</text>
                   <rect x="280" y="0" width="14" height="14" fill="rgba(21, 104, 117, 0.06)" stroke="#142428" stroke-width="2.5"/>
-                  <text x="300" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Union of extents</text>
+                  <text x="300" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Union of extents</text>
                   <rect x="420" y="0" width="14" height="14" fill="none" stroke="#c17a2e" stroke-width="2.5"/>
-                  <text x="440" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Patch grid</text>
+                  <text x="440" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Patch grid</text>
                   <rect x="520" y="0" width="14" height="14" fill="none" stroke="#4a6066" stroke-width="1.5" stroke-dasharray="4 3"/>
-                  <text x="540" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Native extent</text>
+                  <text x="540" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Native extent</text>
                   <rect x="650" y="0" width="14" height="14" fill="#f5e6d3" stroke="#c17a2e" stroke-width="1.5"/>
-                  <text x="670" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Valid patch</text>
+                  <text x="670" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Valid patch</text>
                   <rect x="755" y="0" width="14" height="14" fill="url(#nodata-hatch)" stroke="#c17a2e" stroke-width="1.5"/>
-                  <text x="775" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="12">Dropped patch (&lt;50% valid pixels)</text>
+                  <text x="775" y="12" fill="#4a6066" font-family="Figtree, system-ui, sans-serif" font-size="13">Dropped patch (&lt;50% valid pixels)</text>
                 </g>
                 </g>
               </svg>

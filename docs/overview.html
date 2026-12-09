@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=41">
+  <link rel="stylesheet" href="assets/css/styles.css?v=60">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -57,7 +57,7 @@
           </article>
           <article class="mode">
             <h3>Remote</h3>
-            <p>Uploads project assets via SSH to a directory on the remote filesystem, submits a GPU job with Slurm, and SSH-forwards local <code>:8000</code> to the compute node’s <code>:8000</code>.</p>
+            <p>Uploads project assets via SSH to a directory on the remote filesystem, submits a GPU job with Slurm, and SSH-forwards local <code>:8000</code> to the compute node’s <code>:8000</code>. Remote TIFFs are shown by RemoteRaster, through the same login.</p>
           </article>
         </div>
       </section>
@@ -225,9 +225,17 @@
           </article>
           <article class="arch-block">
             <h3>Runtime bridge</h3>
-            <p><code>server.py</code> builds Local runtimes under <code>~/.geolabel_runtime</code>; Docker starts a CPU container; <code>ssh_app.py</code> on <code>:9000</code> handles login, upload, <code>sbatch</code>, and forwards local <code>:8000</code> to the compute node’s <code>:8000</code>.</p>
+            <p><code>server.py</code> builds Local runtimes under <code>~/.geolabel_runtime</code>; Docker starts a CPU container; <code>ssh_app.py</code> on <code>:9000</code> handles login, upload, <code>sbatch</code>, and forwards local <code>:8000</code> to the compute node’s <code>:8000</code>. RemoteRaster’s gateway, which shows remote TIFFs, is mounted in it at <code>/remoteraster</code> and shares its login.</p>
           </article>
         </div>
+      </section>
+
+      <section class="section section-full-copy">
+        <h2>Remote TIFFs and the tile server</h2>
+        <p>When rasters already live on a Slurm cluster, GeoLABEL can use them in place. They are added and shown with the <a href="https://github.com/lgordon99/remoteraster">RemoteRaster</a> plugin, which uses GeoLABEL’s login: it browses the cluster, makes cloud-optimized copies (tiled, compressed, with overviews) of TIFFs that need them, merges TIFFs into mosaic VRTs, and never modifies the originals. GeoLABEL’s own steps (patchify, statistics, ROI crops, training) run as Slurm jobs on those files, next to the data.</p>
+        <p>A full-resolution view over SSH can still mean tens of megabytes per pan. So RemoteRaster shows each remote TIFF through an <strong>“&lt;name&gt; (XYZ tiles)”</strong> layer: an XYZ slippy-map layer on the usual Web Mercator grid (EPSG:3857). QGIS asks only for the <code>z/x/y</code> tiles in the current view and stitches many of them into the canvas—you are not limited to one 256×256 image at a time. Each tile is always 256×256 pixels (the usual XYZ size); how much ground it covers is set by zoom <code>z</code> (each step up halves the ground width; at the equator that is about 40075&nbsp;km / 2<sup>z</sup> per tile). At that zoom, <code>x</code> is the tile column (west→east) and <code>y</code> the tile row (north→south), each from 0 to 2<sup>z</sup>−1. RemoteRaster’s tile server (a Slurm CPU job next to the data) reprojects and resamples the COG into that tile, then returns JPEG when it is fully covered (smaller over SSH; display does not need lossless archive quality) or PNG when nodata must stay transparent. The bands checked in GeoLABEL’s site table drive RGB or a single-band stretch (gnuplot2). RemoteRaster’s documentation (<a href="https://github.com/lgordon99/remoteraster/tree/main/docs">docs/</a> in its repository) shows how one tile is requested, made and stitched.</p>
+
+        <p>The TIFF’s data layer (its original pixels) stays in the site group (unchecked by default) for metadata and analysis—patchify, statistics, and training never use the tiles. The tile server runs for a job length chosen in RemoteRaster’s panel, and is cancelled when you quit QGIS. Each tile is only about 10–60&nbsp;KB, and viewed tiles remain in QGIS’s network cache.</p>
       </section>
 
       <section class="section section-full-copy">
@@ -262,7 +270,7 @@
             <text x="280" y="28" text-anchor="middle" fill="#5a6a70" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">ENCODER</text>
             <text x="500" y="28" text-anchor="middle" fill="#5a6a70" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">DECODER</text>
             <text x="700" y="28" text-anchor="middle" fill="#5a6a70" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">WEIGHT</text>
-            <text x="880" y="28" text-anchor="middle" fill="#5a6a70" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">OUTPUT</text>
+            <text x="895" y="28" text-anchor="middle" fill="#5a6a70" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">OUTPUT</text>
 
             <!-- Row 1: Modality A (blue) -->
             <g>
@@ -381,6 +389,6 @@
     </div>
   </footer>
 
-  <script src="assets/js/main.js?v=6"></script>
+  <script src="assets/js/main.js?v=7"></script>
 </body>
 </html>

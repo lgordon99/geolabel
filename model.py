@@ -1,6 +1,5 @@
 # IMPORTS #
 from lightning.pytorch import LightningModule
-import numpy as np
 import timm
 import torch
 import torch.nn as nn

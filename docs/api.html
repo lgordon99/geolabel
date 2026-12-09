@@ -49,6 +49,7 @@
           <li><span class="pill">Backend</span> <code>http://localhost:8000</code> — <code>backend_app.py</code> (Local, Docker <code>container:8000</code>, or Remote <code>node:8000</code> via tunnel)</li>
           <li><span class="pill accent">Gateway</span> <code>http://localhost:9000</code> — <code>ssh_app.py</code> (Remote mode only)</li>
         </ul>
+        <p>Every request except <code>GET /</code> must carry the header <code>X-GeoLABEL-Token</code>, a secret the plugin makes each session and passes to both servers when it starts them (on the cluster, in a file only the user can read), and must be addressed to <code>localhost</code> or <code>127.0.0.1</code>. Other requests get <code>403</code>. This keeps web pages open in a browser, other programs on the computer, and the cluster's other users from using the servers (see <code>request_check.py</code>). RemoteRaster's gateway, mounted in this one at <code>/remoteraster</code>, checks its own token.</p>
       </section>
 
       <section class="section">
@@ -225,7 +226,7 @@
             <code class="endpoint-path">/ssh_login</code>
             <span class="stream-tag">NDJSON stream</span>
           </header>
-          <p>Starts (or reuses) an SSH session to the cluster login node. Streams authentication prompts, then performs remote setup: uploads files, picks a GPU partition, submits the job, waits for the compute node, sets up the virtual environment, and opens the tunnel.</p>
+          <p>Starts (or reuses) an SSH session to the cluster login node. Streams authentication prompts, then performs remote setup: uploads files, picks the GPU partitions that accept the job (Slurm starts it in whichever has room first), submits it, waits for the compute node, sets up the virtual environment, and opens the tunnel.</p>
           <h4>Request body</h4>
           <pre class="code-block"><code>{
   "username": "jdoe",

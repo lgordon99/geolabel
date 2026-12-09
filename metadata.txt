@@ -11,6 +11,8 @@ tracker=https://github.com/lgordon99/geolabel/issues
 repository=https://github.com/lgordon99/geolabel
 category=Plugins
 icon=icon.png
+# Remote TIFFs (on an HPC) are added and shown with the RemoteRaster plugin; QGIS's plugin manager offers to install it with GeoLABEL
+plugin_dependencies=RemoteRaster
 
 [python]
 pluginModule=geolabel

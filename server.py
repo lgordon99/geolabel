@@ -14,7 +14,6 @@ Source: https://github.com/TerraLabAI/QGIS_AI-Segmentation
 from qgis.core import Qgis, QgsBlockingNetworkRequest, QgsMessageLog
 from qgis.PyQt.QtCore import QUrl
 from qgis.PyQt.QtNetwork import QNetworkRequest
-from typing import Optional, Tuple
 import os
 import platform
 import requests
@@ -587,7 +586,7 @@ def create_venv_and_install(server_type, progress_callback):
     if not ok:
         return False, msg
 
-    log(f'Verifying venv packages', Qgis.Info)
+    log('Verifying venv packages', Qgis.Info)
     progress_callback(95, 'Verifying installation...')
 
     ok, msg = verify_venv_packages(server_type)
@@ -677,7 +676,7 @@ def free_local_port(port):
     else:
         try:
             out = subprocess.check_output(
-                ['lsof', '-ti', f'tcp:{port}', f'-sTCP:LISTEN'],
+                ['lsof', '-ti', f'tcp:{port}', '-sTCP:LISTEN'],
                 text=True,
                 stderr=subprocess.DEVNULL,
             )
@@ -727,10 +726,8 @@ def free_local_port(port):
 
     time.sleep(0.3)
 
-def start_server(server_type, wait=True):
-    """Start uvicorn for SERVERS[server_type]['app'] using the venv."""
-
-    global SERVERS
+def start_server(server_type, wait=True, env=None):
+    """Start uvicorn for SERVERS[server_type]['app'] using the venv. `env` adds environment variables for the server process."""
 
     if is_server_running(server_type):
         log(f'{server_type} server already running', Qgis.Info)
@@ -751,9 +748,15 @@ def start_server(server_type, wait=True):
     python_path = get_venv_python_executable_path(server_type)
     plugin_dir = os.path.dirname(os.path.abspath(__file__))
     cmd = [python_path, '-m', 'uvicorn', SERVERS[server_type]['app'], '--host', HOST, '--port', str(SERVERS[server_type]['port'])]
+
+    if server_type == 'ssh': # its shutdown handler cancels the Slurm jobs; without a limit, uvicorn waits for open streams (e.g. a running HPC task) and is killed before it runs
+        cmd += ['--timeout-graceful-shutdown', '2']
+
     log(f'Starting {server_type} server: {" ".join(cmd)} (cwd={plugin_dir})', Qgis.Info)
     popen_kwargs = dict(_get_subprocess_kwargs())
-    SERVERS[server_type]['server'] = subprocess.Popen(cmd, cwd=plugin_dir, env=_get_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **popen_kwargs)
+    server_env = _get_clean_env()
+    server_env.update(env or {})
+    SERVERS[server_type]['server'] = subprocess.Popen(cmd, cwd=plugin_dir, env=server_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **popen_kwargs)
 
     if not wait:
         return True, f'{server_type} server starting'
@@ -768,8 +771,6 @@ def start_server(server_type, wait=True):
 
 def stop_server(server_type):
     """Terminate the local uvicorn process if it is running."""
-
-    global SERVERS
 
     if SERVERS[server_type]['server'] is not None:
         if SERVERS[server_type]['server'].poll() is None:

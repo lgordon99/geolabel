@@ -1,5 +1,5 @@
 # imports
-from . import server
+from . import raster_operations, server
 from qgis.core import (
     Qgis,
     QgsProject,
@@ -13,8 +13,6 @@ from qgis.core import (
     QgsVectorFileWriter,
     QgsCoordinateTransformContext,
     QgsSymbol,
-    QgsRendererCategory,
-    QgsCategorizedSymbolRenderer,
     QgsMessageLog,
     QgsExpressionContextUtils,
     QgsProperty,
@@ -23,12 +21,11 @@ from qgis.core import (
     QgsLayerTreeGroup,
     QgsWkbTypes,
     QgsCoordinateTransform,
-    QgsCoordinateReferenceSystem,
     QgsPointXY
 )
 from qgis.gui import QgsMapToolIdentifyFeature, QgsMapToolEmitPoint, QgsMapToolPan
-from qgis.PyQt.QtCore import Qt, QMetaType, QVariant, QTimer, QEvent, QObject, QBuffer, QIODevice, QSize
-from qgis.PyQt.QtGui import QIcon, QColor, QFontMetrics, QKeySequence, QImage, QPainter, QPen
+from qgis.PyQt.QtCore import Qt, QMetaType, QTimer, QEvent, QEventLoop, QObject, QBuffer, QIODevice, QSize, pyqtSignal
+from qgis.PyQt.QtGui import QIcon, QColor, QKeySequence, QImage
 from qgis.PyQt.QtWidgets import (
     QAction,
     QLabel,
@@ -42,7 +39,6 @@ from qgis.PyQt.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
-    QAbstractScrollArea,
     QGroupBox,
     QSizePolicy,
     QAbstractItemView,
@@ -54,25 +50,30 @@ from qgis.PyQt.QtWidgets import (
     QProgressBar,
     QShortcut,
     QAbstractItemDelegate,
-    QToolButton
+    QToolButton,
+    QAbstractButton,
+    QMessageBox,
+    QInputDialog
 )
-from rasterio.enums import MaskFlags, Resampling
-from rasterio.transform import from_origin
-from rasterio.vrt import WarpedVRT
-from rasterio.windows import bounds, from_bounds, get_data_window, Window
+from rasterio.windows import from_bounds, Window
+from contextlib import contextmanager
 import base64
+import functools
+import qgis.utils
+import configparser
 import json
 import math
 import numpy as np
 import os
-import random
 import rasterio
 import rasterio.features
 import rasterio.mask
 import requests
+import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -84,6 +85,33 @@ light_red = QColor(255, 200, 200)
 light_blue = QColor(200, 200, 255)
 no_sites_text = '🗺️ Create a layer group for each site and add the corresponding TIFF(s).'
 roi_prompt = 'Select a site if you want to draw a region of interest'
+# Remote TIFFs are shown by the RemoteRaster plugin: a tile layer (display tiles rendered on the cluster) above a data layer (the original pixels,
+# read through the gateway). GeoLABEL's site tables use the data layer. These are RemoteRaster's layer properties, which it keeps for GeoLABEL
+RR_TILE_PROPERTY = 'remoteraster/path' # on a tile layer: the cluster file it shows
+RR_DATA_PROPERTY = 'remoteraster/data_for' # on a data layer: the cluster file whose pixels it reads
+RR_BANDS_PROPERTY = 'remoteraster/bands' # on a tile layer: the bands it shows, e.g. "4,3,2", or empty for the default
+RR_BACKDROP_PROPERTY = 'remoteraster/backdrop_for' # on a backdrop (a small image of the whole raster under its tile layer): not a TIFF of the site
+# A remote TIFF's key in the metadata: its path on the cluster, as its data layer's source changes with RemoteRaster's gateway address and token
+REMOTE_KEY_PREFIX = 'remoteraster:'
+SERVER_TOKEN_HEADER = 'X-GeoLABEL-Token' # request_check.TOKEN_HEADER (that module needs the servers' packages, which QGIS's Python lacks)
+PANEL_GRADIENT = 'qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #23cccf, stop: 1 #AFE1AF)'
+# RemoteRaster's remote file browser in GeoLABEL's colors (see _browse_for_base_dir): the panel's gradient, pink buttons and a pink selection
+BROWSER_STYLES = {
+    'background': PANEL_GRADIENT,
+    'button': ('QPushButton { border: none; border-radius: 4px; padding: 6px 12px; background-color: #ffccf9; color: #2c3e50; } '
+               'QPushButton:hover { background-color: #faa2f4; } '
+               'QPushButton:disabled { color: #9aa8b5; background-color: #fbe6f8; }'),
+    'secondary_button': ('QPushButton { border: 1px solid #f0a6e8; border-radius: 4px; padding: 5px 12px; background-color: #ffffff; color: #2c3e50; } '
+                         'QPushButton:hover { background-color: #ffe6fc; } '
+                         'QPushButton:disabled { color: #9aa8b5; border-color: #e8d5e5; background-color: #f8f4f7; }'),
+    'input': ('QLineEdit { border: 1px solid #ced4da; border-radius: 4px; padding: 4px 8px; background-color: #ffffff; color: #2c3e50; } '
+              'QLineEdit:hover, QLineEdit:focus { border-color: #e879f9; } '
+              'QLineEdit:disabled { color: #9aa8b5; background-color: #f4f6f8; }'),
+    'list': ('QListWidget { border: 1px solid #ced4da; border-radius: 6px; padding: 4px; background-color: #ffffff; color: #2c3e50; outline: none; } '
+             'QListWidget::item { padding: 5px 8px; border-radius: 4px; } '
+             'QListWidget::item:hover { background-color: #ffe6fc; } '
+             'QListWidget::item:selected { background-color: #faa2f4; color: #2c3e50; }'),
+}
 
 def _resolve_docker_path():
     found = shutil.which('docker')
@@ -113,6 +141,21 @@ def _resolve_docker_path():
                 return candidate
 
     return None # returns None if the docker executable is not found
+
+def _is_site_tiff(layer):
+    """Whether a layer is a TIFF GeoLABEL works with: a local .tif/.tiff file, or a remote TIFF's RemoteRaster data layer (a COG or a mosaic VRT)."""
+
+    if not isinstance(layer, QgsRasterLayer) or layer.customProperty(RR_BACKDROP_PROPERTY):
+        return False
+
+    return bool(layer.customProperty(RR_DATA_PROPERTY)) or layer.source().lower().endswith(('.tif', '.tiff'))
+
+def _tiff_key(layer):
+    """A site TIFF's key in the metadata: a local TIFF's source, or a remote TIFF's cluster path (see REMOTE_KEY_PREFIX)."""
+
+    path = layer.customProperty(RR_DATA_PROPERTY)
+
+    return f'{REMOTE_KEY_PREFIX}{path}' if path else layer.source()
 
 class FocusLineEdit(QLineEdit):
     def __init__(self, *args, **kwargs):
@@ -155,6 +198,35 @@ class _SegmentationPromptTool(QgsMapToolEmitPoint):
 
     def canvasReleaseEvent(self, event):
         self._on_clicked(self.toMapCoordinates(event.pos()))
+
+class _NdjsonStream(QObject):
+    """POSTs to a gateway endpoint on a background thread and emits each NDJSON line on the main thread, so QGIS stays responsive while it waits."""
+
+    message = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    finished = pyqtSignal() # after the last message or failure
+
+    def __init__(self, url, payload, headers=None):
+        super().__init__()
+
+        self._url = url
+        self._payload = payload
+        self._headers = headers
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            response = requests.post(self._url, json=self._payload, headers=self._headers, stream=True, timeout=(10, None))
+
+            for line in response.iter_lines():
+                if line:
+                    self.message.emit(json.loads(line.decode('utf-8')))
+        except Exception as e:
+            self.failed.emit(str(e) or type(e).__name__)
+        finally:
+            self.finished.emit()
 
 class GeoLABEL:
     def __init__(self, interface):
@@ -199,7 +271,21 @@ class GeoLABEL:
             background: #e3f2fd; 
         }"""
         self.is_unloaded = False
+        self.version_logged = False # logged once, when the panel is first opened (see _show_message_log_tab)
         self._replacing_tiffs = False
+        self.remote_dir = None
+        self._pending_uploads = {} # local TIFF path -> HPC path, for projects that mix local and remote TIFFs
+        # Secret in RemoteRaster's file and tile URLs while its gateway is mounted in GeoLABEL's. Made anew each session and never saved, since
+        # those URLs are saved in project files, which get shared; RemoteRaster rebuilds them from its layer properties when a project opens
+        self.remoteraster_token = secrets.token_urlsafe(24)
+        # Secret that every request to GeoLABEL's own servers (the SSH gateway, the model server) carries, so other programs on this computer,
+        # e.g. a web page in a browser, and the cluster's other users can't use them (see request_check.py). Made anew each session, never saved
+        self.server_token = secrets.token_urlsafe(32)
+        self.remoteraster_hosting = None # (url, token, tile port) RemoteRaster's gateway was mounted with in GeoLABEL's, while that runs (see _keep_remoteraster_hosted)
+        self.hosting_timer = QTimer() # checks that RemoteRaster still uses GeoLABEL's gateway, e.g. after RemoteRaster is reloaded on its own
+        self.hosting_timer.setInterval(2000)
+        self.hosting_timer.timeout.connect(self._remoteraster)
+        self.zoom_when_remote_ready = False # a project opened before logging in: zoom to its remote TIFFs once RemoteRaster can read them
         self.docker_path = _resolve_docker_path() # resolves the path to the docker executable
 
     def initGui(self): # called when the plugin is loaded
@@ -227,6 +313,57 @@ class GeoLABEL:
     def _toggle_panel(self, checked):
         self.panel.setVisible(checked)
 
+        if checked:
+            self._place_remoteraster_below()
+            self._show_message_log_tab()
+
+    def _place_remoteraster_below(self):
+        """
+        Docks RemoteRaster's panel directly under GeoLABEL's, which uses it for remote TIFFs, when both are docked on the same side and it isn't
+        there already (e.g. it loaded first, or was reloaded). Left where it is if the user floated it, tabbed it, or moved it to another side.
+        """
+
+        remoteraster = qgis.utils.plugins.get('remoteraster')
+        other = getattr(remoteraster, 'panel', None)
+        window = self.interface.mainWindow()
+
+        if self.is_unloaded or getattr(self, 'panel', None) is None or other is None or sip.isdeleted(other) or not hasattr(window, 'dockWidgetArea'):
+            return
+
+        if other.isFloating() or self.panel.isFloating() or window.dockWidgetArea(other) != window.dockWidgetArea(self.panel) or window.tabifiedDockWidgets(other):
+            return
+
+        if other.isVisible() and self.panel.isVisible() and other.geometry().top() >= self.panel.geometry().bottom(): # already below
+            return
+
+        window.splitDockWidget(self.panel, other, Qt.Orientation.Vertical)
+
+    def _show_message_log_tab(self):
+        """
+        Opens the Log Messages panel on the GeoLABEL tab (or just the panel, in older QGIS versions). QGIS makes the tab when the first GeoLABEL
+        message is logged, so the versions are logged first (useful in bug reports too).
+        """
+
+        if not self.version_logged:
+            self.version_logged = True
+            from osgeo import gdal # QGIS's GDAL (rasterio may bring its own)
+
+            metadata = configparser.ConfigParser()
+            metadata.read(os.path.join(os.path.dirname(__file__), 'metadata.txt'))
+            QgsMessageLog.logMessage(f'GeoLABEL {metadata.get("general", "version", fallback="?")}, QGIS {Qgis.version()}, GDAL {gdal.__version__}, '
+                                     f'Python {sys.version.split()[0]}, {sys.platform}', 'GeoLABEL', Qgis.Info)
+
+        QTimer.singleShot(0, self._open_message_log) # after the log viewer has made the tab
+
+    def _open_message_log(self):
+        if self.is_unloaded:
+            return
+
+        try:
+            self.interface.openMessageLog('GeoLABEL')
+        except TypeError: # older QGIS versions: openMessageLog takes no tab name
+            self.interface.openMessageLog()
+
     def _create_panel(self):
         # PANEL
         self.panel = QDockWidget('GeoLABEL', self.interface.mainWindow()) # creates a dockable panel with the title 'GeoLABEL' and sets the main window as its parent
@@ -240,10 +377,11 @@ class GeoLABEL:
         scroll.setWidgetResizable(True) # allows the scroll area to resize with the panel
         container = QWidget() # creates a container widget to hold the panel's content
         container.setObjectName('geolabelContainer')
-        container.setStyleSheet('QWidget#geolabelContainer { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #23cccf, stop: 1 #AFE1AF); }')
+        container.setStyleSheet(f'QWidget#geolabelContainer {{ background: {PANEL_GRADIENT}; }}')
         scroll.setWidget(container) # sets the container widget as the main content of the scroll area
         self.panel.setWidget(scroll) # sets the container widget as the main content of the panel
         self.interface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
+        QTimer.singleShot(0, self._place_remoteraster_below) # once QGIS has loaded the other plugins and restored the window's layout
         layout = QVBoxLayout(container) # creates a vertical box layout and sets it as the layout for the container widget
         layout.setSpacing(5) # sets the spacing between widgets in the layout
 
@@ -289,18 +427,40 @@ class GeoLABEL:
         self.site_input.editingFinished.connect(self._on_site_added)
         self.site_input.setVisible(False)
 
-        self.sites_tip_label = QLabel('Drag TIFF(s) into the site group in the Layers panel.')
+        self.add_hpc_tiffs_button = QPushButton('☁️ Add remote TIFFs')
+        self.add_hpc_tiffs_button.setStyleSheet(self.button_style)
+        self.add_hpc_tiffs_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_hpc_tiffs_button.setToolTip('Add TIFFs that live on the HPC to a site, without downloading them, with the RemoteRaster plugin.')
+        self.add_hpc_tiffs_button.clicked.connect(self._on_add_hpc_tiffs_clicked)
+        self.add_hpc_tiffs_button.setVisible(False) # shown by _update_sites_text once there is a site
+
+        self.sites_tip_label = QLabel('Drag TIFF(s) into the site group in the Layers panel, or click ☁️ Add remote TIFFs.')
         self.sites_tip_label.setWordWrap(True)
         self.sites_tip_label.setVisible(False)
+
+        self.hpc_load_label = QLabel('')
+        self.hpc_load_label.setWordWrap(True)
+        self.hpc_load_label.setVisible(False)
 
         sites_header_layout.addWidget(self.sites_label)
         sites_header_layout.addWidget(self.add_site_button)
         sites_header_layout.addWidget(self.site_input)
+        sites_header_layout.addWidget(self.add_hpc_tiffs_button)
         sites_header_layout.addStretch()
 
         sites_section_layout.addWidget(self.sites_header)
         sites_section_layout.addWidget(self.sites_tip_label)
         self.sites_section.setVisible(False)
+
+        # HPC SECTION (below the site tables): logging in to add or load remote TIFFs (their copies, mosaics and display are RemoteRaster's, in its panel)
+        self.hpc_section = QWidget()
+        hpc_section_layout = QVBoxLayout(self.hpc_section)
+        hpc_section_layout.setContentsMargins(0, 0, 0, 0)
+        hpc_section_layout.setSpacing(2)
+        hpc_section_layout.addWidget(self.hpc_load_label)
+        self.sites_hpc_layout = QVBoxLayout() # holds the HPC connection form while connecting to add remote TIFFs
+        self.sites_hpc_layout.setContentsMargins(0, 0, 0, 0)
+        hpc_section_layout.addLayout(self.sites_hpc_layout)
 
         # MODALITIES #
         self.modality_container = QWidget()
@@ -517,8 +677,15 @@ class GeoLABEL:
         self.ssh_prompt_label = QLabel('')
         self.ssh_prompt_label.setWordWrap(True)
         self.ssh_response_input = QLineEdit()
+        self.browse_base_dir_button = QPushButton('Browse...') # shown with the base directory's prompt
+        self.browse_base_dir_button.setToolTip('Choose the base directory in the remote file browser')
+        self.browse_base_dir_button.setStyleSheet(self.button_style)
+        self.browse_base_dir_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browse_base_dir_button.clicked.connect(self._browse_for_base_dir)
+        self.browse_base_dir_button.setVisible(False)
         ssh_prompt_layout.addWidget(self.ssh_prompt_label)
         ssh_prompt_layout.addWidget(self.ssh_response_input)
+        ssh_prompt_layout.addWidget(self.browse_base_dir_button)
         self.ssh_prompt_container.setVisible(False)
 
         self.login_button = QPushButton('Login')
@@ -527,6 +694,10 @@ class GeoLABEL:
         self.login_button.setFixedHeight(28)
         self.login_button.clicked.connect(self._on_login_clicked)
         self.login_button.setVisible(False)
+
+        self.hpc_status_label = QLabel('')
+        self.hpc_status_label.setWordWrap(True)
+        self.hpc_status_label.setVisible(False)
 
         self.setup_status_label = QLabel('')
         self.setup_status_label.setWordWrap(True)
@@ -544,10 +715,12 @@ class GeoLABEL:
         remote_container_layout.addWidget(self.remote_host_container)
         remote_container_layout.addWidget(self.ssh_prompt_container)
         remote_container_layout.addWidget(self.login_button)
+        remote_container_layout.addWidget(self.hpc_status_label)
         remote_container_layout.addStretch()
 
         mode_layout.addLayout(mode_header_layout)
         mode_layout.addWidget(self.remote_container)
+        self.mode_layout = mode_layout # the HPC connection form moves between here and sites_hpc_layout
 
         self.mode_container.setVisible(False)
         self.remote_container.setVisible(False)
@@ -670,12 +843,25 @@ class GeoLABEL:
 
         self.labeling_section.setVisible(False)
 
+        # HEADER: project name, and Reset (top right)
+        self.reset_button = QPushButton('Reset')
+        self.reset_button.setStyleSheet(self.button_style)
+        self.reset_button.setToolTip('Reloads GeoLABEL, like the Plugin Reloader: cancels its remote jobs (including the tile server), stops its servers and resets the panel. Your project and its layers stay.')
+        self.reset_button.clicked.connect(self._on_reset_clicked)
+        header = QWidget()
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        self.project_label.setWordWrap(True)
+        header_layout.addWidget(self.project_label, 1)
+        header_layout.addWidget(self.reset_button, 0, Qt.AlignmentFlag.AlignTop)
+
         # ADD ALL SECTIONS TO PANEL LAYOUT
-        layout.addWidget(self.project_label)
+        layout.addWidget(header)
         layout.addWidget(self.folder_container)
         layout.addWidget(self.sites_section)
         layout.addWidget(self.modality_container)
         layout.addWidget(self.sites_box)
+        layout.addWidget(self.hpc_section)
         layout.addWidget(self.setup_box)
         layout.addWidget(self.labeling_section)
 
@@ -781,7 +967,6 @@ class GeoLABEL:
         num_batches = self.scope.variable('num_batches')
         current_batch = self.scope.variable('current_batch')
         current_batch_patch_ids = self.scope.variable('current_batch_patch_ids')
-        current_batch_labels = self.scope.variable('current_batch_labels')
         current_idx_in_batch = self.scope.variable('current_idx_in_batch')
         patch_labels = self.scope.variable('patch_labels')
         active_learning_strategy = self.scope.variable('active_learning_strategy')
@@ -869,53 +1054,80 @@ class GeoLABEL:
                 for layer_node in group.findLayers():
                     layer = layer_node.layer()
 
-                    if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
+                    if _is_site_tiff(layer):
+                        key = _tiff_key(layer)
+
                         if site not in self.metadata:
                             self.metadata[site] = {}
 
                         if 'tiffs' not in self.metadata[site]:
                             self.metadata[site]['tiffs'] = {}
 
-                        if layer.source() not in self.metadata[site]['tiffs']:
-                            self.metadata[site]['tiffs'][layer.source()] = {}
+                        if key not in self.metadata[site]['tiffs']:
+                            self.metadata[site]['tiffs'][key] = {}
 
-                        self.metadata[site]['tiffs'][layer.source()]['layer'] = layer
+                        self.metadata[site]['tiffs'][key]['layer'] = layer
 
-                        if 'modality' not in self.metadata[site]['tiffs'][layer.source()]:
-                            self.metadata[site]['tiffs'][layer.source()]['modality'] = None
+                        if 'modality' not in self.metadata[site]['tiffs'][key]:
+                            self.metadata[site]['tiffs'][key]['modality'] = None
 
                             for modality in self.modalities:
-                                if modality.lower() in layer.source().lower():
-                                    self.metadata[site]['tiffs'][layer.source()]['modality'] = modality
+                                if modality.lower() in key.lower():
+                                    self.metadata[site]['tiffs'][key]['modality'] = modality
                                     break
 
-                        if 'selected_bands' not in self.metadata[site]['tiffs'][layer.source()]:
-                            self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
+                        if 'selected_bands' not in self.metadata[site]['tiffs'][key]:
+                            self.metadata[site]['tiffs'][key]['selected_bands'] = []
 
-                        if 'resolution' not in self.metadata[site]['tiffs'][layer.source()]:
-                            self.metadata[site]['tiffs'][layer.source()]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
+                        if 'resolution' not in self.metadata[site]['tiffs'][key]:
+                            self.metadata[site]['tiffs'][key]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
 
-                        if 'nan_value' not in self.metadata[site]['tiffs'][layer.source()]:
-                            self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
+                        if layer.isValid(): # stored so the site table can be built while a remote TIFF can't be read (not logged in)
+                            self.metadata[site]['tiffs'][key]['band_count'] = layer.bandCount()
+
+                        if 'nan_value' not in self.metadata[site]['tiffs'][key]:
+                            self.metadata[site]['tiffs'][key]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
 
             self.num_sites = len(self.metadata)
             self._update_sites_text()
             self.sites_section.setVisible(True)
-            has_empty_group = any(not any(isinstance(layer_node.layer(), QgsRasterLayer) and layer_node.layer().source().lower().endswith(('.tif', '.tiff')) for layer_node in group.findLayers()) for group in self.root.findGroups())
+            has_empty_group = any(not any(_is_site_tiff(layer_node.layer()) for layer_node in group.findLayers()) for group in self.root.findGroups())
             self.sites_tip_label.setVisible(has_empty_group)
 
             if self.metadata:
                 self.modality_container.setVisible(True)
                 self.sites_box.setVisible(True)
 
+                # Remote TIFFs can't be read until RemoteRaster is logged in (through GeoLABEL), so their rows wait for _on_remote_layers_ready
+                hpc_tiffs_pending = self._has_hpc_tiffs() and not self._hpc_connected()
+
                 for site in self.metadata:
+                    if 'table' not in self.metadata[site]:
+                        self._create_site_table(site)
+
                     for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                        self._create_tiff_row(site, tiff_source)
+                        self._create_tiff_row(site, tiff_source) # remote TIFFs from the stored metadata while not logged in
 
                 self._check_all_tiffs_have_modality()
                 self._update_roi_dropdown()
                 self._check_patches_exist()
                 self._zoom_to_first_tiff()
+                self._update_mode_options()
+
+                if hpc_tiffs_pending:
+                    num_hpc_tiffs = sum(self._is_remote_tiff(tiff_source) for site in self.metadata for tiff_source in self.metadata[site]['tiffs'])
+                    self.setup_box.setVisible(False)
+
+                    if self._remoteraster() is None:
+                        self.hpc_load_label.setText(f'This project has {num_hpc_tiffs} TIFF(s) on the HPC. Install and enable the RemoteRaster plugin to show them.')
+                        self.hpc_load_label.setVisible(True)
+                    else:
+                        self.hpc_load_label.setText(f'This project has {num_hpc_tiffs} TIFF(s) on the HPC. Log in to load them.')
+                        self.hpc_load_label.setVisible(True)
+                        self.zoom_when_remote_ready = True
+                        self._show_hpc_connection('connect')
+                        # Started now, not at the login, so RemoteRaster uses it from the start and doesn't offer a login of its own for these TIFFs
+                        self._start_server('ssh')
 
             self.project.layersAdded.connect(self._on_layer_added) # connects the project's layersAdded signal to update when new layers are added
             self.project.layersWillBeRemoved['QList<QgsMapLayer*>'].connect(self._on_layer_removed) # connects the project's layersRemoved signal to update when layers are removed
@@ -934,6 +1146,7 @@ class GeoLABEL:
     def _update_sites_text(self):
         groups = [g.name() for g in self.root.findGroups()]
         n = len(groups)
+        self.add_hpc_tiffs_button.setVisible(n > 0) # Remote TIFFs are added to an existing site
 
         if n == 0:
             self.sites_label.setText('🗺️ 0 sites')
@@ -1133,7 +1346,7 @@ class GeoLABEL:
     def _on_layer_added(self, layers):
         if not self._replacing_tiffs:
             for layer in layers:
-                if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
+                if _is_site_tiff(layer):
                     def save_layer_group(parent):
                         self._on_tiff_added_to_group(layer, parent)
 
@@ -1141,19 +1354,22 @@ class GeoLABEL:
 
     def _on_tiff_added_to_group(self, layer, group_name):
         if group_name:
+            key = _tiff_key(layer)
+            moved_from, moved_data = None, None # set when the TIFF was moved here from another site's group
+
             for site in list(self.metadata.keys()):
                 if site == group_name: # if the site is the one the TIFF was added to
                     continue
 
-                if layer.source() not in self.metadata[site]['tiffs']: # if the TIFF was not in the site
+                if key not in self.metadata[site]['tiffs']: # if the TIFF was not in the site
                     continue
 
-                del self.metadata[site]['tiffs'][layer.source()] # removes the TIFF from the site
+                moved_from, moved_data = site, self.metadata[site]['tiffs'].pop(key) # removes the TIFF from the site, keeping its settings
 
                 for row in range(self.metadata[site]['table'].rowCount()):
                     item = self.metadata[site]['table'].item(row, 0)
 
-                    if item and item.text() in layer.source():
+                    if item and item.text() in key:
                         self.metadata[site]['table'].removeRow(row)
                         self._resize_site_table(site)
                         break
@@ -1171,35 +1387,53 @@ class GeoLABEL:
                 self.metadata[site]['tiffs'] = {}
                 self._update_roi_dropdown()
 
-            if layer.source() not in self.metadata[site]['tiffs']:
-                self.metadata[site]['tiffs'][layer.source()] = {}
-                self.metadata[site]['tiffs'][layer.source()]['layer'] = layer
-                self.metadata[site]['tiffs'][layer.source()]['modality'] = None
+            if key not in self.metadata[site]['tiffs']:
+                if moved_data is not None: # moved from another site: keeps its modality, checked bands and no data value
+                    moved_data['layer'] = layer
+                    self.metadata[site]['tiffs'][key] = moved_data
+                else:
+                    self.metadata[site]['tiffs'][key] = {}
+                    self.metadata[site]['tiffs'][key]['layer'] = layer
+                    self.metadata[site]['tiffs'][key]['modality'] = None
 
-                for modality in self.modalities:
-                    if modality.lower() in layer.source().lower():
-                        self.metadata[site]['tiffs'][layer.source()]['modality'] = modality
-                        break
+                    for modality in self.modalities:
+                        if modality.lower() in key.lower():
+                            self.metadata[site]['tiffs'][key]['modality'] = modality
+                            break
 
-                self.metadata[site]['tiffs'][layer.source()]['selected_bands'] = []
-                self.metadata[site]['tiffs'][layer.source()]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
-                self.metadata[site]['tiffs'][layer.source()]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
-                self._create_tiff_row(site, layer.source())
+                    self.metadata[site]['tiffs'][key]['selected_bands'] = self._shown_bands(key) # [] (all) unless chosen in RemoteRaster when it was added
+                    self.metadata[site]['tiffs'][key]['resolution'] = round(layer.rasterUnitsPerPixelX(), 2)
+                    self.metadata[site]['tiffs'][key]['band_count'] = layer.bandCount() # lets the site table be built while a remote TIFF can't be read
+                    self.metadata[site]['tiffs'][key]['nan_value'] = int(layer.dataProvider().sourceNoDataValue(1)) if layer.dataProvider().sourceHasNoDataValue(1) else None
+
+                self._create_tiff_row(site, key)
+
+                if moved_from is not None: # after the Layers panel finishes the move
+                    QTimer.singleShot(0, lambda layer=layer, old_site=moved_from, new_site=site: self._after_tiff_moved(layer, old_site, new_site))
                 self._update_sites_text()
                 self.modality_container.setVisible(True)
                 self.sites_box.setVisible(True)
                 self.sites_tip_label.setVisible(False)
                 self._check_all_tiffs_have_modality()
+                self._update_mode_options()
 
-    def _on_layer_removed(self, layers):
+    def _on_layer_removed(self, layers, deleted=True):
+        """Layers removed from the project, or (deleted=False) site TIFFs moved out of the site groups."""
+
         if not self._replacing_tiffs:
             for layer in layers:
                 for site in self.metadata:
-                    if layer.source() in self.metadata[site]['tiffs']:
-                        del self.metadata[site]['tiffs'][layer.source()]
+                    if _is_site_tiff(layer) and _tiff_key(layer) in self.metadata[site]['tiffs']:
+                        key = _tiff_key(layer)
+                        del self.metadata[site]['tiffs'][key]
+                        tile_layer = self._tile_layer_for(key)
+
+                        if deleted and tile_layer is not None and tile_layer not in layers: # a remote TIFF's tile layer goes with it, after this removal finishes
+                            tile_layer_id = tile_layer.id()
+                            QTimer.singleShot(0, lambda tile_layer_id=tile_layer_id: self.project.mapLayer(tile_layer_id) and self.project.removeMapLayer(tile_layer_id))
 
                         for row in range(self.metadata[site]['table'].rowCount()):
-                            if self.metadata[site]['table'].item(row, 0).text() in layer.source():
+                            if self.metadata[site]['table'].item(row, 0).text() in key:
                                 self.metadata[site]['table'].removeRow(row)
                                 self._resize_site_table(site)
                                 break
@@ -1294,6 +1528,8 @@ class GeoLABEL:
                 self.sites_box.setVisible(False)
                 self.setup_box.setVisible(False)
 
+            self._update_mode_options()
+
     def _on_rows_inserted(self, parent, first, last):
         if not self._replacing_tiffs:
             parent_node = self.tree_model.index2node(parent) if parent.isValid() else self.root
@@ -1306,11 +1542,15 @@ class GeoLABEL:
                 if hasattr(node, 'layer'):
                     layer = node.layer()
 
-                    if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
+                    if _is_site_tiff(layer):
                         if action == 'added':
                             self._on_tiff_added_to_group(layer, group_name)
-                        else:
-                            self._on_layer_removed([layer])
+                        else: # moved out of the sites, but still in the project
+                            self._on_layer_removed([layer], deleted=False)
+                    elif layer is not None and layer.customProperty(RR_TILE_PROPERTY) and action == 'added': # a remote TIFF's tile layer dragged to a site: its TIFF follows
+                        QTimer.singleShot(0, lambda tile_layer=layer: self._move_tiff_to_tile_layer(tile_layer))
+                elif isinstance(node, QgsLayerTreeGroup) and not parent.isValid(): # site created in the Layers panel
+                    self._update_sites_text()
 
     def _on_rows_removed(self, parent, first, last):
         if not self._replacing_tiffs:
@@ -1385,17 +1625,24 @@ class GeoLABEL:
                 return
 
         tiff_data = self.metadata[site]['tiffs'][tiff_source]
-        layer = tiff_data['layer']
-        provider = layer.dataProvider()
+        layer = tiff_data.get('layer') # missing if the layer was removed from the project
+
+        if layer is None:
+            return
+
+        # A remote TIFF can't be read until you log in; its row is built from the stored metadata then
+        num_bands = layer.bandCount() if layer.isValid() else tiff_data.get('band_count', 0)
+
+        if not num_bands: # a remote TIFF saved before band counts were stored: its row waits for login (_on_remote_layers_ready)
+            return
+
         tiff_name = layer.name()
         nan_value = tiff_data['nan_value']
-        num_bands = layer.bandCount()
         row_index = self.metadata[site]['table'].rowCount()
+        self.metadata[site]['table'].blockSignals(True) # filling cells emits cellChanged, which would run the no data handler; _resize_site_table unblocks
 
-        if nan_value:
-            provider.setUseSourceNoDataValue(1, True)
-            provider.setUserNoDataValue(1, [QgsRasterRange(nan_value, nan_value)])
-            layer.triggerRepaint()
+        if nan_value is not None and layer.isValid() and not self._is_remote_tiff(tiff_source): # a remote TIFF's data layer is RemoteRaster's, and reads it from the file
+            self._apply_layer_nodata(layer, nan_value)
 
         self.metadata[site]['table'].insertRow(row_index)
         self.metadata[site]['table'].setItem(row_index, 0, QTableWidgetItem(tiff_name))
@@ -1417,6 +1664,17 @@ class GeoLABEL:
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)  # makes all cells read-only
 
         self._resize_site_table(site)
+
+    def _apply_layer_nodata(self, layer, value):
+        """Shows pixels equal to `value` as transparent in every band (the only place QGIS learns a remote TIFF's no data value, since the file isn't modified)."""
+
+        provider = layer.dataProvider()
+
+        for band in range(1, provider.bandCount() + 1):
+            provider.setUseSourceNoDataValue(band, True)
+            provider.setUserNoDataValue(band, [QgsRasterRange(value, value)])
+
+        layer.triggerRepaint()
 
     def _set_cell_to_modality_dropdown(self, site, tiff_source, row_index):
         modality_item = QComboBox()
@@ -1481,7 +1739,7 @@ class GeoLABEL:
         layout.setSpacing(6)
 
         if not self.metadata[site]['tiffs'][tiff_source]['selected_bands']:
-            self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = list(range(1, band_count + 1))
+            self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = self._default_bands(self.metadata[site]['tiffs'][tiff_source].get('layer'), band_count)
 
         for band in range(1, band_count + 1):
             cb = QCheckBox(str(band))  # label is band number
@@ -1493,6 +1751,28 @@ class GeoLABEL:
 
         return container
 
+    @staticmethod
+    def _default_bands(layer, band_count):
+        """
+        The bands checked for a new TIFF: all but alpha bands, which only mark where there's data (transparent pixels are no data through the mask
+        all the same). All of them if the layer can't be read (e.g. a remote TIFF before logging in) or has only alpha bands.
+        """
+
+        bands = list(range(1, band_count + 1))
+
+        if layer is None or not layer.isValid():
+            return bands
+
+        if hasattr(Qgis, 'RasterColorInterpretation'): # QGIS 3.30 and later
+            alpha = Qgis.RasterColorInterpretation.AlphaBand
+        else:
+            from qgis.core import QgsRaster
+            alpha = QgsRaster.AlphaBand
+
+        provider = layer.dataProvider()
+
+        return [band for band in bands if provider.colorInterpretation(band) != alpha] or bands
+
     def _on_band_checkbox_changed(self, site, tiff_source, band, state):
         if state == Qt.CheckState.Checked:
             self.metadata[site]['tiffs'][tiff_source]['selected_bands'].append(band)
@@ -1501,6 +1781,7 @@ class GeoLABEL:
 
         self.metadata[site]['tiffs'][tiff_source]['selected_bands'] = sorted(self.metadata[site]['tiffs'][tiff_source]['selected_bands'])
         self._save_metadata()
+        self._show_checked_bands(site, tiff_source) # a remote TIFF's display follows the checked bands
 
     def _on_user_selected_tiff_modality(self, site, tiff_source, text):
         self.metadata[site]['tiffs'][tiff_source]['modality'] = text if text else None
@@ -1524,9 +1805,14 @@ class GeoLABEL:
     def _check_tiffs_no_data(self):
         for site in self.metadata:
             for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                if self._is_remote_tiff(tiff_source): # RemoteRaster asked for its no data value when it was added, and changes it (from the layer's menu)
+                    continue
+
                 if tiff_data['nan_value'] is None:
-                    with rasterio.open(tiff_source) as src:
-                        rec_val = src.read(1, window=Window(0, 0, 1, 1))[0, 0]
+                    try:
+                        rec_val = raster_operations.first_pixel(tiff_source.split('|')[0])
+                    except Exception:
+                        rec_val = 'unknown'
 
                     for row in range(self.metadata[site]['table'].rowCount()):
                         if self.metadata[site]['table'].item(row, 0).text() in tiff_source:
@@ -1557,20 +1843,26 @@ class GeoLABEL:
         value = int(float(value))
         tiff_name = self.metadata[site]['table'].item(row, 0).text()
         tiff_layer = next((tiff_data['layer'] for tiff_data in self.metadata[site]['tiffs'].values() if tiff_data['layer'].name() == tiff_name))
-        self.metadata[site]['tiffs'][tiff_layer.source()]['nan_value'] = value
+        tiff_source = _tiff_key(tiff_layer) # a local TIFF: only theirs are edited here (see _check_tiffs_no_data)
 
-        with rasterio.open(tiff_layer.source(), 'r+') as src:
-            src.nodata = value
+        if value == self.metadata[site]['tiffs'][tiff_source]['nan_value']: # unchanged (e.g. the cell was refreshed, not edited): nothing to write
+            table.blockSignals(False)
+            return
 
-        provider = tiff_layer.dataProvider()
+        succeeded = self._run_raster_op('set_nodata', {'path': tiff_source.split('|')[0], 'value': value}, error_label=self.sites_fix_label, remote=False) is not None
 
-        for band in range(1, provider.bandCount() + 1):
-            provider.setUseSourceNoDataValue(band, True)
-            provider.setUserNoDataValue(band, [QgsRasterRange(value, value)])
+        if self.is_unloaded: # reloaded while the job ran
+            return
 
+        if not succeeded:
+            item.setText('None')
+            table.blockSignals(False)
+            return
+
+        self.metadata[site]['tiffs'][tiff_source]['nan_value'] = value
         tiff_layer.dataProvider().reloadData()
-        tiff_layer.setDataSource(tiff_layer.source(), tiff_layer.name(), tiff_layer.providerType())
-        tiff_layer.triggerRepaint()
+        tiff_layer.setDataSource(tiff_source, tiff_layer.name(), tiff_layer.providerType())
+        self._apply_layer_nodata(tiff_layer, value)
         self.interface.mapCanvas().refresh()
         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         table.clearSelection()
@@ -1676,57 +1968,41 @@ class GeoLABEL:
                     continue
 
                 QgsMessageLog.logMessage(f'Creating an ROI-cropped TIFF for {tiff_layer.name()}', 'GeoLABEL', Qgis.Info)
-                site_folder = os.path.join(self.project_folder, site)
-                os.makedirs(site_folder, exist_ok=True)
                 cropped_tiff_name = f'{tiff_layer.name()}_ROI_cropped'
-                roi_cropped_tiff_path = os.path.join(site_folder, f'{cropped_tiff_name}.tif')
+                tiff_roi_geometry = QgsGeometry(roi_geometry) # copy so each TIFF transforms from the ROI's own CRS
 
-                with rasterio.open(tiff_source) as src:
-                    raster_crs = QgsCoordinateReferenceSystem.fromWkt(src.crs.wkt)
+                if roi_layer.crs() != tiff_layer.crs():
+                    tiff_roi_geometry.transform(QgsCoordinateTransform(roi_layer.crs(), tiff_layer.crs(), self.project))
 
-                    if roi_layer.crs() != raster_crs:
-                        roi_geometry.transform(QgsCoordinateTransform(roi_layer.crs(), raster_crs, self.project))
-
-                    polygon = json.loads(roi_geometry.asJson())
-                    minx, miny, maxx, maxy = rasterio.features.bounds(polygon)
-                    out_window = from_bounds(minx, miny, maxx, maxy, src.transform)
-                    out_window = out_window.intersection(Window(0, 0, src.width, src.height))
-                    out_window = out_window.round_offsets().round_lengths()
-                    out_transform = src.window_transform(out_window)
-                    profile = src.profile.copy()
-                    profile.update({
-                        'driver': 'GTiff',
-                        'height': int(out_window.height),
-                        'width': int(out_window.width),
-                        'transform': out_transform,
-                        'tiled': True,
-                        'blockxsize': 512,
-                        'blockysize': 512
-                    })
-
-                    with rasterio.open(roi_cropped_tiff_path, 'w', **profile) as dst:
-                        for _, dst_window in dst.block_windows(1):
-                            src_window = Window(
-                                col_off=dst_window.col_off + out_window.col_off,
-                                row_off=dst_window.row_off + out_window.row_off,
-                                width=dst_window.width,
-                                height=dst_window.height
-                            )
-                            data = src.read(window=src_window)
-                            outside = rasterio.features.geometry_mask(
-                                [polygon],
-                                out_shape=(int(dst_window.height), int(dst_window.width)),
-                                transform=src.window_transform(src_window),
-                                invert=False
-                            )
-
-                            for band in range(src.count):
-                                data[band][outside] = src.nodata
-
-                            dst.write(data, window=dst_window)
+                polygon = json.loads(tiff_roi_geometry.asJson())
 
                 layer = tiff_data['layer']
-                layer.setDataSource(roi_cropped_tiff_path, cropped_tiff_name, 'gdal')
+                remote = self._is_remote_tiff(tiff_source) # cropped where it lives: a remote TIFF in a cluster job, a local one here
+
+                if remote:
+                    dst_path = f'{self.remote_dir}/data/{site}/{cropped_tiff_name}.tif'
+                    roi_cropped_tiff_path = f'{REMOTE_KEY_PREFIX}{dst_path}'
+                else:
+                    site_folder = os.path.join(self.project_folder, site)
+                    os.makedirs(site_folder, exist_ok=True)
+                    roi_cropped_tiff_path = os.path.join(site_folder, f'{cropped_tiff_name}.tif')
+                    dst_path = roi_cropped_tiff_path
+
+                src_path = self._raster_path(tiff_source) if remote else tiff_source.split('|')[0]
+
+                if self._run_raster_op('crop_to_roi', {'src_path': src_path, 'polygon': polygon, 'dst_path': dst_path}, remote=remote) is None:
+                    return
+
+                if remote: # RemoteRaster shows the crop instead, in the same tile and data layers
+                    try:
+                        self._remoteraster_or_raise().show_file(layer, dst_path, cropped_tiff_name)
+                    except Exception as e:
+                        self.setup_status_label.setText(f'{cropped_tiff_name} was made on the HPC ({dst_path}) but can\'t be shown: {e}')
+                        self.setup_status_label.setVisible(True)
+                        return
+                else:
+                    layer.setDataSource(roi_cropped_tiff_path, cropped_tiff_name, 'gdal')
+
                 self.metadata[site]['tiffs'].pop(tiff_source, None)
                 tiff_data['layer'] = layer
                 self.metadata[site]['tiffs'][roi_cropped_tiff_path] = tiff_data
@@ -1823,103 +2099,35 @@ class GeoLABEL:
         for site in self.metadata:
             QApplication.processEvents()
 
-            # 2. FAST EXTENT CALCULATION (uses raster bounds directly)
-            extent_left = extent_bottom = math.inf
-            extent_right = extent_top = -math.inf
+            # 2-4. EXTENT, NO-DATA FILTERING, AND DOMAIN KNOWLEDGE RANKING (raster_operations.patchify)
+            tiffs = [{'path': self._raster_path(tiff_source), 'resolution': tiff_data['resolution']} for tiff_source, tiff_data in self.metadata[site]['tiffs'].items()]
+            dk = None
 
-            for tiff_source in self.metadata[site]['tiffs']:
-                with rasterio.open(tiff_source.split('|')[0]) as src:
-                    extent_left = min(extent_left, src.bounds.left)
-                    extent_bottom = min(extent_bottom, src.bounds.bottom)
-                    extent_right = max(extent_right, src.bounds.right)
-                    extent_top = max(extent_top, src.bounds.top)
-
-            # # Snap extent outward to clean multiples of patch_size
-            # extent_left = math.floor(extent_left / self.patch_size) * self.patch_size
-            # extent_right = math.ceil(extent_right / self.patch_size) * self.patch_size
-            # extent_bottom = math.floor(extent_bottom / self.patch_size) * self.patch_size
-            # extent_top = math.ceil(extent_top / self.patch_size) * self.patch_size
-
-            # num_patch_rows = int(round((extent_top - extent_bottom) / self.patch_size))
-            # num_patch_cols = int(round((extent_right - extent_left) / self.patch_size))
-
-            # Keep exact top-left corner of the valid data (tightest fit, no wasted left/top padding)
-            num_patch_cols = math.ceil((extent_right - extent_left) / self.patch_size)
-            num_patch_rows = math.ceil((extent_top - extent_bottom) / self.patch_size)
-
-            # Extend right and bottom just enough to make full patches
-            extent_right = extent_left + num_patch_cols * self.patch_size
-            extent_bottom = extent_top - num_patch_rows * self.patch_size
-
-            # 3. VECTORIZED NO-DATA FILTERING
-            # Boolean grid tracking which patches have >= 50% valid pixels in at least one modality
-            keep_patch_grid = np.zeros((num_patch_rows, num_patch_cols), dtype=bool)
-
-            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                path = tiff_source.split('|')[0]
-                res = tiff_data['resolution']
-                patch_size_pixels = int(round(self.patch_size / res)) # patch size in pixels for this resolution
-                out_width = num_patch_cols * patch_size_pixels
-                out_height = num_patch_rows * patch_size_pixels
-                aligned_transform = from_origin(extent_left, extent_top, res, res)
-
-                self.setup_progress_bar.setRange(0, num_patch_rows)
-                self.setup_progress_bar.setValue(0)
-                self.setup_progress_bar.setFormat(f'Scanning valid patches in {os.path.basename(path)} (%p%)')
-                self.setup_progress_bar.setVisible(True)
-
-                with rasterio.open(path) as src:
-                    # WarpedVRT aligns the grid origin and pads out-of-bounds in RAM without writing to disk!
-                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_width, height=out_height, resampling=Resampling.nearest) as vrt:
-                        # Process in strips of patch rows (~256MB chunks)
-                        patch_rows_per_chunk = max(1, (256_000_000 // (out_width * 1)) // patch_size_pixels)
-
-                        for patch_row_idx in range(0, num_patch_rows, patch_rows_per_chunk):
-                            patch_row_count = min(patch_rows_per_chunk, num_patch_rows - patch_row_idx)
-                            window = Window(col_off=0, row_off=patch_row_idx * patch_size_pixels, width=out_width, height=patch_row_count * patch_size_pixels)
-                            pixel_mask = vrt.dataset_mask(window=window) > 0 # 2D mask (255=valid, 0=nodata) across all bands
-                            patch_mask = pixel_mask.reshape(patch_row_count, patch_size_pixels, num_patch_cols, patch_size_pixels).mean(axis=(1, 3)) # (patch_row_count, num_patch_cols)
-                            keep_patch_grid[patch_row_idx : patch_row_idx + patch_row_count] |= (patch_mask >= 0.5)
-                            self.setup_progress_bar.setValue(patch_row_idx + patch_row_count)
-                            QApplication.processEvents()
-
-            self.setup_progress_bar.setVisible(False)
-
-            # 4. VECTORIZED DOMAIN KNOWLEDGE RANKING
             if self.domain_knowledge_yes.isChecked():
                 dk_modality = self.domain_knowledge_modality_dropdown.currentText()
                 dk_source = next(ts for ts, td in self.metadata[site]['tiffs'].items() if td['modality'] == dk_modality)
-                dk_path = dk_source.split('|')[0]
-                dk_res = self.metadata[site]['tiffs'][dk_source]['resolution']
-                dk_band = self.metadata[site]['tiffs'][dk_source]['selected_bands'][0]
-                patch_size_pixels = int(round(self.patch_size / dk_res))
-                out_width, out_height = num_patch_cols * patch_size_pixels, num_patch_rows * patch_size_pixels
-                aligned_transform = from_origin(extent_left, extent_top, dk_res, dk_res)
+                dk = {'path': self._raster_path(dk_source),
+                      'resolution': self.metadata[site]['tiffs'][dk_source]['resolution'],
+                      'band': self.metadata[site]['tiffs'][dk_source]['selected_bands'][0]}
 
-                rank_grid = np.full((num_patch_rows, num_patch_cols), -1.0, dtype=np.float64)
+            scan = self._run_raster_op('patchify', {'tiffs': tiffs, 'patch_size': self.patch_size, 'dk': dk})
 
-                with rasterio.open(dk_path) as src:
-                    with WarpedVRT(src, crs=src.crs, transform=aligned_transform, width=out_width, height=out_height, resampling=Resampling.nearest) as vrt:
-                        patch_rows_per_chunk = max(1, (64_000_000 // (out_width * 4)) // patch_size_pixels)
-                        for patch_row_idx in range(0, num_patch_rows, patch_rows_per_chunk):
-                            patch_row_count = min(patch_rows_per_chunk, num_patch_rows - patch_row_idx)
-                            win = Window(0, patch_row_idx * patch_size_pixels, out_width, patch_row_count * patch_size_pixels)
-                            data = vrt.read(dk_band, window=win, masked=True)
-                            reshaped = data.reshape(patch_row_count, patch_size_pixels, num_patch_cols, patch_size_pixels)
-                            # Compute (max - min) across the pixel axes (1, 3) for every patch simultaneously
-                            ptp = reshaped.max(axis=(1, 3)) - reshaped.min(axis=(1, 3))
-                            rank_grid[patch_row_idx : patch_row_idx + patch_row_count, :] = np.ma.filled(ptp, -1.0)
-                            QApplication.processEvents()
+            if scan is None:
+                return
+
+            for name, seconds in scan.get('scan_seconds', {}).items():
+                QgsMessageLog.logMessage(f'Scanned valid patches in {name} in {seconds} s', 'GeoLABEL', Qgis.Info)
+
+            extent_left, extent_top = scan['extent_left'], scan['extent_top']
 
             # 5. CREATE QgsFeatures ONLY FOR VALID PATCHES
             self.setup_status_label.setText(f'Creating {site} patches...')
             self.setup_status_label.setVisible(True)
             QApplication.processEvents()
 
-            valid_rows, valid_cols = np.nonzero(keep_patch_grid)
             features = []
 
-            for r, c in zip(valid_rows, valid_cols):
+            for r, c in scan['keep']:
                 x = extent_left + c * self.patch_size
                 y = extent_top - r * self.patch_size
                 feature = QgsFeature()
@@ -1927,7 +2135,7 @@ class GeoLABEL:
                 features.append(feature)
 
             if self.domain_knowledge_yes.isChecked():
-                all_rank_indices.extend(rank_grid[valid_rows, valid_cols].tolist())
+                all_rank_indices.extend(scan['rank_indices'])
 
             site_features[site] = features
             self.site_patch_ids[site] = list(range(patch_id, patch_id + len(features)))
@@ -2124,27 +2332,19 @@ class GeoLABEL:
                 pass
         elif self.mode == 'Remote':
             if getattr(self, 'job_id', None):
-                requests.post('http://localhost:9000/ssh_cancel', json={'job_id': self.job_id})
+                requests.post('http://localhost:9000/ssh_cancel', json={'job_id': self.job_id}, headers=self._server_headers())
                 self.job_id = None
 
-            server.stop_server('ssh')
+            self._stop_ssh_gateway()
 
         if text != 'Select...':
             self.mode = text
             self._reset_labeling_ui_for_mode_switch()
 
             if text == 'Remote':
-                self.remote_container.setVisible(True)
                 self.labeling_section.setVisible(False)
                 self.setup_status_label.setVisible(False)
-                self.awaiting_ssh_response = False
-                self.awaiting_remote_base_dir = False
-                self.ssh_prompt_container.setVisible(False)
-                self.ssh_response_input.clear()
-                self.ssh_response_input.setEchoMode(QLineEdit.EchoMode.Normal)
-                self.login_button.setText('Login')
-                self.login_button.setEnabled(True)
-                self.login_button.setVisible(bool(self.username_input.text().strip()) and bool(self.remote_host_input.text().strip()))
+                self._show_hpc_connection('remote_mode')
             elif text == 'Docker':
                 self.remote_container.setVisible(False)
                 docker_running, error = self._check_docker_running()
@@ -2168,6 +2368,447 @@ class GeoLABEL:
 
         QgsExpressionContextUtils.setProjectVariable(self.project, 'mode', self.mode)
 
+    # REMOTE TIFF METHODS #
+    # Remote TIFFs are RemoteRaster's layers: it makes their copies and mosaics, and shows them. GeoLABEL runs its own steps (statistics, patches,
+    # ROI crops, labeling) on their files on the cluster, through its own login, which RemoteRaster shares (see _start_server).
+    def _is_remote_tiff(self, tiff_source):
+        return tiff_source.startswith(REMOTE_KEY_PREFIX)
+
+    def _remote_path(self, tiff_source):
+        """A remote TIFF's path on the cluster (a COG copy, a COG used in place, a mosaic VRT, or GeoLABEL's crop of one)."""
+
+        return tiff_source[len(REMOTE_KEY_PREFIX):]
+
+    def _has_hpc_tiffs(self):
+        return any(self._is_remote_tiff(tiff_source) for site in getattr(self, 'metadata', {}) for tiff_source in self.metadata[site]['tiffs'])
+
+    def _tile_layer_for(self, tiff_source):
+        """A remote TIFF's RemoteRaster tile layer (None for a local TIFF)."""
+
+        if not self._is_remote_tiff(tiff_source):
+            return None
+
+        path = self._remote_path(tiff_source)
+
+        return next((layer for layer in self.project.mapLayers().values() if layer.customProperty(RR_TILE_PROPERTY) == path), None)
+
+    def _shown_bands(self, tiff_source):
+        """The bands a remote TIFF's tiles show, sorted (e.g. chosen in RemoteRaster when it was added), or [] for the default or a local TIFF."""
+
+        tile_layer = self._tile_layer_for(tiff_source)
+        bands = str(tile_layer.customProperty(RR_BANDS_PROPERTY) or '') if tile_layer is not None else ''
+
+        return sorted({int(band) for band in bands.split(',') if band.strip().isdigit()})
+
+    def _show_checked_bands(self, site, tiff_source):
+        """A remote TIFF's tiles show the bands checked in its site table row (3 or more: the first three as RGB; 1 or 2: the first)."""
+
+        tile_layer = self._tile_layer_for(tiff_source)
+        remoteraster = self._remoteraster()
+
+        if tile_layer is None or remoteraster is None:
+            return
+
+        try:
+            remoteraster.set_bands(tile_layer, self.metadata[site]['tiffs'][tiff_source]['selected_bands'])
+        except Exception as e:
+            QgsMessageLog.logMessage(f'RemoteRaster could not show the checked bands of {tile_layer.name()}: {e}', 'GeoLABEL', Qgis.Warning)
+
+    def _raster_path(self, tiff_source):
+        """Path that raster_operations should read: the HPC path when the step runs on the HPC, otherwise the local path."""
+
+        if self._is_remote_tiff(tiff_source):
+            return self._remote_path(tiff_source)
+
+        local_path = tiff_source.split('|')[0]
+
+        if not self._has_hpc_tiffs():
+            return local_path
+
+        # Local TIFF in a project that also has remote TIFFs: upload it so one HPC job can read every TIFF
+        remote_path = f'{self.remote_dir}/local_rasters/{os.path.basename(local_path)}'
+        self._pending_uploads[local_path] = remote_path
+
+        return remote_path
+
+    def _readable_source(self, site, tiff_source):
+        """What rasterio opens to read a site TIFF here: a local TIFF's file, or a remote TIFF's data layer's source (streamed through RemoteRaster's gateway)."""
+
+        if self._is_remote_tiff(tiff_source):
+            return self.metadata[site]['tiffs'][tiff_source]['layer'].source()
+
+        return tiff_source.split('|')[0]
+
+    def _gdal_env(self):
+        """GDAL settings for reading remote TIFFs with rasterio through the gateway."""
+
+        return rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR', VSI_CACHE=True, GDAL_HTTP_MAX_RETRY='3', GDAL_HTTP_RETRY_DELAY='1')
+
+    def _hpc_connected(self):
+        try:
+            return requests.get('http://127.0.0.1:9000/hpc/status', headers=self._server_headers(), timeout=2).json().get('connected', False) and bool(self.remote_dir)
+        except Exception:
+            return False
+
+    def _run_raster_op(self, task, args, progress_bar=None, error_label=None, remote=None):
+        """Runs a raster_operations task locally, or as a Slurm job on the HPC (by default when the project has remote TIFFs). Returns the result (True for tasks without one), or None on failure."""
+
+        progress_bar = progress_bar or self.setup_progress_bar
+        status_label = self._status_label_for(progress_bar)
+        remote = self._has_hpc_tiffs() if remote is None else remote
+        error_label = error_label or status_label
+        progress = self._progress_reporter(progress_bar, status_label)
+
+        try:
+            if remote:
+                result = self._run_remote_raster_op(task, args, progress)
+            else:
+                if task in ('compute_statistics', 'patchify', 'crop_to_roi'):
+                    args = {**args, 'progress': progress}
+
+                result = getattr(raster_operations, task)(**args)
+
+            if self.is_unloaded: # reloaded while the task ran: this instance's panel is gone, so the caller stops here
+                return None
+
+            return True if result is None else result
+        except Exception as e:
+            QgsMessageLog.logMessage(f'{task} failed: {e}', 'GeoLABEL', Qgis.Critical)
+
+            if not self.is_unloaded:
+                error_label.setText(f'{task.replace("_", " ").capitalize()} failed: {e}')
+                error_label.setVisible(True)
+
+            return None
+        finally:
+            if not self.is_unloaded:
+                progress_bar.setVisible(False)
+                progress_bar.setRange(0, 100)
+
+                if status_label is not error_label:
+                    status_label.setVisible(False)
+
+    def _status_label_for(self, progress_bar):
+        """The label that shows waiting messages and errors next to each progress bar."""
+
+        return {self.progress_bar: self.progress_label}.get(progress_bar, self.setup_status_label)
+
+    def _progress_reporter(self, progress_bar, status_label):
+        """progress(done, total, message): a filling bar when total > 0, otherwise a busy bar with the message in status_label (e.g. while a Slurm job waits)."""
+
+        def progress(done, total, message):
+            if self.is_unloaded or sip.isdeleted(progress_bar): # reloaded while a task ran: its widgets are gone
+                return
+
+            if total: # determinate progress
+                if total > 1_000_000: # e.g. a count of bytes; QProgressBar takes 32-bit ints, so large totals are shown in thousandths
+                    done, total = round(done / total * 1000), 1000
+
+                progress_bar.setRange(0, total)
+                progress_bar.setValue(done)
+                progress_bar.setFormat(f'{message} (%p%)')
+                status_label.setVisible(False)
+            else: # waiting (e.g. for a Slurm job to start)
+                progress_bar.setRange(0, 0)
+                status_label.setText(message)
+                status_label.setVisible(True)
+
+            progress_bar.setVisible(True)
+            QApplication.processEvents()
+
+        return progress
+
+    def _run_remote_raster_op(self, task, args, progress):
+        """Runs one raster_operations task as a Slurm job on the HPC and returns its result."""
+
+        outcome = self._run_remote_raster_ops(task, [args], progress)[0]
+
+        if 'error' in outcome:
+            raise RuntimeError(outcome['error'])
+
+        return outcome['result']
+
+    def _run_remote_raster_ops(self, task, args_list, progress, summary=None, labels=None):
+        """
+        Runs a raster_operations task on the HPC as one Slurm job per entry of args_list, all in parallel. Returns [{'result': ...} or {'error': ...}] in order.
+        With one job, progress shows its own messages; with several, a combined bar ("<summary>: 1 of 3 done").
+        """
+
+        if not self._hpc_connected():
+            raise RuntimeError('Not connected to the HPC. Click ☁️ Add remote TIFFs to log in.')
+
+        num_jobs = len(args_list)
+        labels = labels or [f'{task} {index + 1}' for index in range(num_jobs)]
+        summary = summary or task.replace('_', ' ').capitalize()
+        payload = {'task': task, 'args_list': args_list, 'remote_dir': self.remote_dir, 'uploads': [[local, remote] for local, remote in self._pending_uploads.items()]}
+        outcomes = [None] * num_jobs
+        fractions = [0.0] * num_jobs # each job's progress, 0 to 1
+
+        # The stream is read on a background thread while this waits in a nested event loop (like QDialog.exec),
+        # so each status message is drawn as it arrives instead of when the next one does
+        loop = QEventLoop()
+        stream = _NdjsonStream('http://127.0.0.1:9000/hpc/task', payload, self._server_headers())
+
+        def show_jobs():
+            num_finished = sum(outcome is not None for outcome in outcomes)
+
+            if num_finished == 0 and not any(fractions):
+                progress(0, 0, f'{summary}: waiting for {num_jobs} CPU jobs...')
+            else:
+                progress(round(1000 * sum(fractions)), 1000 * num_jobs, f'{summary}: {num_finished} of {num_jobs} done')
+
+        def on_message(message):
+            index = message.get('index')
+
+            if 'partition' in message:
+                QgsMessageLog.logMessage(f'CPU partition for {task}: {message["partition"]}', 'GeoLABEL', Qgis.Info)
+
+            if index is None: # preparing the environment, shared by all the jobs
+                if 'error' in message: # nothing ran
+                    for job in range(num_jobs):
+                        outcomes[job] = outcomes[job] or {'error': message['error']}
+
+                    loop.quit()
+                elif 'done' in message:
+                    loop.quit()
+                elif 'progress' in message:
+                    progress(message['progress'], message.get('total', 100), message.get('step', task))
+                elif 'step' in message:
+                    progress(0, 0, message['step'])
+
+                return
+
+            if outcomes[index] is not None:
+                return
+
+            if 'job_id' in message:
+                QgsMessageLog.logMessage(f'Job {message["job_id"]} ({task}, {labels[index]}) running on the {message["compute_node"]} compute node', 'GeoLABEL', Qgis.Info)
+
+            if 'result' in message:
+                outcomes[index] = {'result': message['result']}
+                fractions[index] = 1.0
+            elif 'error' in message:
+                if message.get('traceback'):
+                    QgsMessageLog.logMessage(message['traceback'], 'GeoLABEL', Qgis.Critical)
+
+                outcomes[index] = {'error': message['error']}
+                fractions[index] = 1.0
+            elif 'progress' in message and message.get('total'):
+                fractions[index] = message['progress'] / message['total']
+
+            if num_jobs == 1: # one job: show its own messages
+                if 'progress' in message and outcomes[index] is None:
+                    progress(message['progress'], message.get('total', 100), message.get('step', task))
+                elif 'step' in message:
+                    progress(0, 0, message['step'])
+            else:
+                show_jobs()
+
+        def on_failed(error):
+            for job in range(num_jobs):
+                outcomes[job] = outcomes[job] or {'error': f'Lost contact with the SSH gateway: {error}'}
+
+        stream.message.connect(on_message)
+        stream.failed.connect(on_failed)
+        stream.finished.connect(loop.quit)
+        stream.start()
+
+        with self._panel_controls_disabled():
+            loop.exec()
+
+        return [outcome or {'error': 'The HPC task ended without a result'} for outcome in outcomes]
+
+    @contextmanager
+    def _panel_controls_disabled(self):
+        """Disables the panel's controls while an HPC task runs, so steps can't be started on top of each other. Labels and progress bars stay readable and QGIS stays usable."""
+
+        container = self.panel.widget().widget() # the scroll area's content
+        controls = [widget for widget in container.findChildren(QWidget)
+                    if isinstance(widget, (QAbstractButton, QComboBox, QLineEdit, QAbstractItemView)) and widget.isEnabled() and widget is not self.reset_button] # Reset stays usable, e.g. to stop a long task
+
+        for widget in controls:
+            widget.setEnabled(False)
+
+        try:
+            yield
+        finally:
+            for widget in controls: # only those that were enabled before
+                if not sip.isdeleted(widget):
+                    widget.setEnabled(True)
+
+    def _show_hpc_connection(self, purpose, on_connected=None):
+        """Shows the SSH login form: in the Sites section to add remote TIFFs ('connect') or in the Mode section ('remote_mode')."""
+
+        self.hpc_purpose = purpose
+        self.hpc_on_connected = on_connected
+        (self.sites_hpc_layout if purpose == 'connect' else self.mode_layout).addWidget(self.remote_container)
+        self.awaiting_ssh_response = False
+        self.awaiting_remote_base_dir = False
+        self.ssh_prompt_container.setVisible(False)
+        self.ssh_response_input.clear()
+        self.ssh_response_input.setEchoMode(QLineEdit.EchoMode.Normal)
+        self.hpc_status_label.setVisible(False)
+        self.login_button.setText('Login')
+        self.login_button.setEnabled(True)
+        self.login_button.setVisible(bool(self.username_input.text().strip()) and bool(self.remote_host_input.text().strip()))
+        self.remote_container.setVisible(True)
+
+        if purpose == 'connect': # the user asked to log in, so they can start typing right away
+            QTimer.singleShot(0, self._focus_hpc_connection)
+
+    def _focus_hpc_connection(self):
+        """Puts the cursor in the first empty login field (the username, unless it is remembered from last time)."""
+
+        if self.is_unloaded or not self.remote_container.isVisible():
+            return
+
+        has_username = bool(self.username_input.text().strip())
+        has_remote_host = bool(self.remote_host_input.text().strip())
+        field = self.remote_host_input if has_username and not has_remote_host else self.username_input
+
+        self.panel.activateWindow() # the panel may not be the active window after clicking in the map or Layers panel
+        field.setFocus(Qt.FocusReason.OtherFocusReason)
+        field.end(False)
+
+    def _on_add_hpc_tiffs_clicked(self):
+        """Adds remote TIFFs to a site with RemoteRaster (its file browser, copies, mosaics and display), after GeoLABEL's login, which it shares."""
+
+        if self._remoteraster() is None:
+            QMessageBox.information(self.panel, 'GeoLABEL', 'Remote TIFFs are added and shown with the RemoteRaster plugin. Install it (Plugins > Manage '
+                                                            'and Install Plugins), make sure it is enabled, then click ☁️ Add remote TIFFs again.')
+            return
+
+        site = self._choose_site_for_remote_tiffs()
+
+        if site is None:
+            return
+
+        if self._hpc_connected():
+            self._add_remote_tiffs(site)
+        else:
+            self._show_hpc_connection('connect', functools.partial(self._add_remote_tiffs, site))
+
+    def _choose_site_for_remote_tiffs(self):
+        """The site to add remote TIFFs to: the only one, or one chosen in a small window (the group selected in the Layers panel first). None if cancelled."""
+
+        sites = [group.name() for group in self.root.findGroups()]
+
+        if len(sites) <= 1:
+            return sites[0] if sites else None
+
+        node = self.interface.layerTreeView().currentNode()
+
+        while node is not None and node.parent() is not None and node.parent() is not self.root: # the site group the selected layer is in
+            node = node.parent()
+
+        current = node.name() if isinstance(node, QgsLayerTreeGroup) and node.name() in sites else sites[0]
+        site, ok = QInputDialog.getItem(self.panel, 'Add remote TIFFs', 'Site:', sites, sites.index(current), False)
+
+        return site if ok else None
+
+    def _add_remote_tiffs(self, site):
+        """Opens RemoteRaster's file browser; the TIFFs it adds go in the site's group, and _on_tiff_added_to_group adds them to its table."""
+
+        group = self.root.findGroup(site)
+
+        if self.is_unloaded or group is None: # e.g. the site was removed while logging in
+            return
+
+        try:
+            self._remoteraster_or_raise().add_rasters(group, self._on_remote_tiffs_added)
+        except Exception as e:
+            QgsMessageLog.logMessage(f'RemoteRaster could not add TIFFs: {e}', 'GeoLABEL', Qgis.Critical)
+            self.hpc_load_label.setText(f'RemoteRaster could not add TIFFs: {e}')
+            self.hpc_load_label.setVisible(True)
+
+    def _on_remote_tiffs_added(self, data_layers):
+        if not self.is_unloaded and data_layers:
+            self._update_mode_options()
+            self._save_metadata()
+
+    def _move_layer_node(self, node, group, index):
+        """Moves a Layers panel node to `index` in `group` (QGIS moves nodes by inserting a clone and removing the original), keeping its visibility."""
+
+        group.insertChildNode(index, node.clone())
+        node.parent().removeChildNode(node)
+
+    def _move_tiff_to_tile_layer(self, tile_layer):
+        """A remote TIFF's tile layer was dragged to another site's group: moves its data layer there too, directly below it, which moves the TIFF to that site."""
+
+        if self.is_unloaded or self.project.mapLayer(tile_layer.id()) is None:
+            return
+
+        tile_node = self.root.findLayer(tile_layer.id())
+        tiff_layer = next((layer for layer in self.project.mapLayers().values() if layer.customProperty(RR_DATA_PROPERTY) == tile_layer.customProperty(RR_TILE_PROPERTY)), None)
+        tiff_node = self.root.findLayer(tiff_layer.id()) if tiff_layer is not None else None
+
+        if tile_node is None or tiff_node is None or tiff_node.parent() is tile_node.parent() or tile_node.parent() is self.root:
+            return
+
+        group = tile_node.parent()
+        self._move_layer_node(tiff_node, group, group.children().index(tile_node) + 1) # _on_rows_inserted then handles the TIFF's move
+
+    def _after_tiff_moved(self, tiff_layer, old_site, new_site):
+        """After a TIFF moved to another site's group: a remote TIFF's tile layer follows (directly above it). Its file on the cluster stays where it is."""
+
+        if self.is_unloaded or self.project.mapLayer(tiff_layer.id()) is None:
+            return
+
+        tile_layer = self._tile_layer_for(_tiff_key(tiff_layer))
+        tiff_node = self.root.findLayer(tiff_layer.id())
+        tile_node = self.root.findLayer(tile_layer.id()) if tile_layer is not None else None
+
+        if tiff_node is not None and tile_node is not None:
+            group = tiff_node.parent()
+            tiff_index = group.children().index(tiff_node)
+
+            if tile_node.parent() is not group or group.children().index(tile_node) != tiff_index - 1:
+                self._move_layer_node(tile_node, group, tiff_index)
+
+        self._save_metadata() # the TIFF is now saved under the new site
+
+    def _update_mode_options(self):
+        """Projects with remote TIFFs label in Remote mode only, next to the data, so the mode is fixed to Remote."""
+
+        has_hpc_tiffs = self._has_hpc_tiffs()
+
+        if has_hpc_tiffs and self.mode_dropdown.currentText() != 'Remote':
+            self.mode_dropdown.setCurrentText('Remote')
+
+        self.mode_dropdown.setEnabled(not has_hpc_tiffs)
+        self.mode_dropdown.setToolTip('This project has remote TIFFs, so labeling runs in Remote mode next to the data.' if has_hpc_tiffs else '')
+
+    def _on_remote_layers_ready(self):
+        """
+        RemoteRaster logged in and reopened its data layers (RemoteRaster calls this; see _remoteraster), which can then be read: fills in the site
+        table rows of remote TIFFs that were waiting for them, e.g. in a project reopened before logging in.
+        """
+
+        if self.is_unloaded or not getattr(self, 'metadata', None):
+            return
+
+        self.hpc_load_label.setVisible(False)
+        reloaded_layers = []
+
+        for site in self.metadata:
+            for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
+                layer = tiff_data.get('layer') # missing if the layer was removed from the project, e.g. in QGIS's unavailable-layers dialog
+
+                if self._is_remote_tiff(tiff_source) and layer is not None and layer.isValid():
+                    tiff_data['band_count'] = layer.bandCount()
+                    self._create_tiff_row(site, tiff_source) # only if it wasn't built from the metadata already
+                    reloaded_layers.append(layer)
+
+        self._update_modality_dropdowns()
+        self._check_all_tiffs_have_modality()
+
+        if reloaded_layers:
+            self._save_metadata()
+
+        if self.zoom_when_remote_ready: # the zoom when the project opened had nothing to zoom to, since these weren't readable yet
+            self.zoom_when_remote_ready = False
+            self._zoom_to_tiff_layers(reloaded_layers)
+
     # REMOTE LOGIN METHODS #
     def _on_username_changed(self, text):
         if text:
@@ -2183,6 +2824,9 @@ class GeoLABEL:
             self.login_button.setVisible(True)
 
     def _on_login_clicked(self):
+        purpose = getattr(self, 'hpc_purpose', 'remote_mode') # 'connect': log in to add remote TIFFs; 'remote_mode': also upload files and start the backend job
+        status_label = self.hpc_status_label if purpose == 'connect' else self.setup_status_label
+        self.ssh_status_label = status_label # used by _on_ssh_message
         self.login_button.setEnabled(False)
 
         if getattr(self, 'awaiting_ssh_response', False):
@@ -2192,117 +2836,190 @@ class GeoLABEL:
                 self.remote_base_dir = response_text.strip()
                 QgsExpressionContextUtils.setProjectVariable(self.project, 'remote_base_dir', self.remote_base_dir)
 
+            submitted_base_dir = self.awaiting_remote_base_dir
             self.awaiting_remote_base_dir = False
-            response = requests.post('http://localhost:9000/ssh_respond', json={'response': self.ssh_response_input.text()}, stream=True)
+            self.ssh_prompt_container.setVisible(False)
+            self.login_button.setText('Login')
+            self.setup_progress_bar.setVisible(False)
+
+            if not submitted_base_dir:
+                status = 'Authenticating with the remote server...'
+            elif purpose == 'remote_mode':
+                status = f'Using remote base directory: {self.remote_base_dir}' if self.remote_base_dir else 'Using the default remote base directory...'
+            elif getattr(getattr(self, 'hpc_on_connected', None), 'func', None) == self._add_remote_tiffs:
+                status = 'Opening the remote file browser...'
+            else: # reconnecting after reopening a project with remote TIFFs
+                status = 'Loading the remote TIFFs...'
+
+            status_label.setText(status)
+            status_label.setVisible(True)
+            self.ssh_response_input.clear()
+            url, payload = 'http://localhost:9000/ssh_respond', {'response': response_text}
+        else:
+            if not self._start_server('ssh'):
+                self.login_button.setEnabled(True)
+                return
+
+            payload = {'purpose': purpose,
+                       'username': self.username_input.text(),
+                       'remote_host': self.remote_host_input.text(),
+                       'remote_base_dir': self.remote_base_dir,
+                       'project_name': self.project.baseName()}
+
+            if purpose == 'remote_mode':
+                if not self._calculate_statistics(): # runs on the HPC when the project has remote TIFFs
+                    self.login_button.setEnabled(True)
+                    return
+
+                self._write_metadata_json()
+                payload.update({'patch_paths': {site: os.path.join(self.project_folder, site, f'{site}_patches.geojson') for site in self.metadata},
+                                'tiff_paths': {site: list(self.metadata[site]['tiffs'].keys()) for site in self.metadata}, # the gateway skips remote TIFFs
+                                'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
+                                'statistics_path': os.path.join(self.project_folder, 'statistics.json')})
+
+            status_label.setText('Connecting to the remote server...')
+            status_label.setVisible(True)
+            url = 'http://localhost:9000/ssh_login'
+
+        self.awaiting_ssh_response = False
+        self.ssh_stream = _NdjsonStream(url, payload, self._server_headers()) # kept so it isn't garbage collected while running
+        self.ssh_stream.message.connect(self._on_ssh_message)
+        self.ssh_stream.failed.connect(lambda error: self._on_ssh_message({'error': f'Lost contact with the SSH gateway: {error}'}))
+        self.ssh_stream.start()
+
+    def _on_ssh_message(self, data):
+        """Handles one message from the SSH gateway's login stream (see _on_login_clicked)."""
+
+        if self.is_unloaded:
+            return
+
+        status_label = self.ssh_status_label
+
+        if getattr(self, 'panel', None) is not None:
+            scroll_bar = self.panel.widget().verticalScrollBar()
+            scroll_bar.setValue(scroll_bar.maximum())
+
+        if 'step' in data:
+            self.awaiting_ssh_response = False
             self.ssh_prompt_container.setVisible(False)
             self.ssh_response_input.clear()
             self.login_button.setText('Login')
 
-            if getattr(self, 'remote_base_dir', None):
-                self.setup_status_label.setText(f'Using remote base directory: {self.remote_base_dir}')
+            if 'partition' in data:
+                QgsMessageLog.logMessage(f'GPU partition: {data["partition"]}', 'GeoLABEL', Qgis.Info)
+            elif 'job_id' in data:
+                self.job_id = data['job_id']
+                QgsMessageLog.logMessage(f'Submitted job {self.job_id} on the remote machine', 'GeoLABEL', Qgis.Info)
+            elif 'compute_node' in data:
+                QgsMessageLog.logMessage(f'Job {self.job_id} running on the {data["compute_node"]} compute node', 'GeoLABEL', Qgis.Info)
+
+            if 'progress' in data:
+                percent = int(data['progress'])
+                self.setup_progress_bar.setFormat(f"{data['step']} ({percent}%)")
+                self.setup_progress_bar.setValue(percent)
+                self.setup_progress_bar.setVisible(True)
+                status_label.setVisible(False)
             else:
-                self.setup_status_label.setText('Authenticating with the remote server...')
-
-            self.setup_status_label.setVisible(True)
-            self.setup_progress_bar.setVisible(False)
+                self.setup_progress_bar.setVisible(False)
+                status_label.setText(data['step'])
+                status_label.setVisible(True)
+        elif 'prompt' in data:
+            status_label.setVisible(False) # waiting on the user, not the server
+            self.awaiting_ssh_response = True
+            self.awaiting_remote_base_dir = 'default_remote_base_dir' in data
+            self.ssh_prompt_label.setText(data['prompt'])
+            self.ssh_prompt_label.setWordWrap(True)
+            self.ssh_response_input.setEchoMode(QLineEdit.EchoMode.Normal if data['echo'] else QLineEdit.EchoMode.Password)
+            self.ssh_response_input.setText(data.get('default_remote_base_dir', ''))
+            remoteraster = self._remoteraster() # its remote file browser, over this login (lent to it before this prompt)
+            self.browse_base_dir_button.setVisible(self.awaiting_remote_base_dir and hasattr(remoteraster, 'browse_for_folder')
+                                                   and remoteraster.can_browse_folders())
+            self.ssh_prompt_container.setVisible(True)
+            self.ssh_response_input.setFocus()
+            self.login_button.setText('Submit')
+            self.login_button.setEnabled(True)
             QApplication.processEvents()
-        else:
-            self._calculate_statistics()
-            self._start_server('ssh')
+            scroll = self.panel.widget()  # QScrollArea
+            scroll.ensureWidgetVisible(self.login_button)
+            bar = scroll.verticalScrollBar()
+            bar.setValue(bar.maximum())
+        elif 'error' in data:
+            self.awaiting_ssh_response = False
+            self.ssh_prompt_container.setVisible(False)
+            self.ssh_response_input.clear()
+            self.login_button.setText('Login')
+            self.login_button.setEnabled(True)
+            status_label.setText(data['error'])
+            status_label.setVisible(True)
+        elif 'status' in data:
+            self.remote_base_dir = data['remote_base_dir']
+            QgsExpressionContextUtils.setProjectVariable(self.project, 'remote_base_dir', self.remote_base_dir)
+            self.remote_dir = data['remote_dir']
+            self.awaiting_ssh_response = False
+            self.ssh_prompt_container.setVisible(False)
+            self.ssh_response_input.clear()
+            self.login_button.setVisible(False)
+            status_label.setVisible(False)
 
-            patch_paths = {site: os.path.join(self.project_folder, site, f'{site}_patches.geojson') for site in self.metadata}
-            tiff_paths = {site: list(self.metadata[site]['tiffs'].keys()) for site in self.metadata}
-            response = requests.post('http://localhost:9000/ssh_login',
-                                    json={'username': self.username_input.text(),
-                                          'remote_host': self.remote_host_input.text(),
-                                          'remote_base_dir': self.remote_base_dir,
-                                          'project_name': self.project.baseName(),
-                                          'patch_paths': patch_paths,
-                                          'tiff_paths': tiff_paths,
-                                          'metadata_path': os.path.join(self.project_folder, 'metadata.json'),
-                                          'statistics_path': os.path.join(self.project_folder, 'statistics.json')},
-                                    stream=True)
+            if data.get('connected'): # logged in to add or reload remote TIFFs
+                self.remote_container.setVisible(False)
+                on_connected = getattr(self, 'hpc_on_connected', None)
+                self.hpc_on_connected = None
 
-        self.awaiting_ssh_response = False
+                if on_connected:
+                    QTimer.singleShot(0, on_connected)
+            else:
+                self.labeling_section.setVisible(True)
 
-        for line in response.iter_lines():
-            if line:
-                data = json.loads(line.decode('utf-8'))
+            self._call_remoteraster('host_connected') # RemoteRaster connects through this login if it's waiting to, e.g. for this project's remote TIFFs
 
-                if getattr(self, 'panel', None) is not None:
-                    scroll_bar = self.panel.widget().verticalScrollBar()
-                    scroll_bar.setValue(scroll_bar.maximum())
+    def _browse_for_base_dir(self):
+        """Lets the user pick the base directory in RemoteRaster's remote file browser, in GeoLABEL's colors, and puts it in the prompt's field, to submit or edit."""
 
-                if 'step' in data:
-                    self.awaiting_ssh_response = False
-                    self.ssh_prompt_container.setVisible(False)
-                    self.ssh_response_input.clear()
-                    self.login_button.setText('Login')
+        remoteraster = self._remoteraster()
 
-                    if 'partition' in data:
-                        QgsMessageLog.logMessage(f'GPU partition: {data['partition']}', 'GeoLABEL', Qgis.Info)
-                    elif 'job_id' in data:
-                        self.job_id = data['job_id']
-                        QgsMessageLog.logMessage(f'Submitted job {self.job_id} on the remote machine', 'GeoLABEL', Qgis.Info)
-                    elif 'compute_node' in data:
-                        QgsMessageLog.logMessage(f'Job {self.job_id} running on the {data["compute_node"]} compute node', 'GeoLABEL', Qgis.Info)
+        if remoteraster is None:
+            return
 
-                    if 'progress' in data:
-                        percent = int(data['progress'])
-                        self.setup_progress_bar.setFormat(f"{data['step']} ({percent}%)")
-                        self.setup_progress_bar.setValue(percent)
-                        self.setup_progress_bar.setVisible(True)
-                        self.setup_status_label.setVisible(False)
-                    else:
-                        self.setup_progress_bar.setVisible(False)
-                        self.setup_status_label.setText(data['step'])
-                        self.setup_status_label.setVisible(True)
-                elif 'prompt' in data:
-                    self.awaiting_ssh_response = True
-                    self.awaiting_remote_base_dir = 'default_remote_base_dir' in data
-                    self.ssh_prompt_label.setText(data['prompt'])
-                    self.ssh_prompt_label.setWordWrap(True)
-                    self.ssh_response_input.setEchoMode(QLineEdit.EchoMode.Normal if data['echo'] else QLineEdit.EchoMode.Password)
-                    self.ssh_response_input.setText(data.get('default_remote_base_dir', ''))
-                    self.ssh_prompt_container.setVisible(True)
-                    self.ssh_response_input.setFocus()
-                    self.login_button.setText('Submit')
-                    self.login_button.setEnabled(True)
-                    QApplication.processEvents()
-                    scroll = self.panel.widget()  # QScrollArea
-                    scroll.ensureWidgetVisible(self.login_button)
-                    bar = scroll.verticalScrollBar()
-                    bar.setValue(bar.maximum())
-                elif 'error' in data:
-                    self.awaiting_ssh_response = False
-                    self.ssh_prompt_container.setVisible(False)
-                    self.ssh_response_input.clear()
-                    self.login_button.setText('Login')
-                    self.login_button.setEnabled(True)
-                    self.setup_status_label.setText(data['error'])
-                    self.setup_status_label.setVisible(True)
-                elif 'status' in data:
-                    self.remote_base_dir = data['remote_base_dir']
-                    QgsExpressionContextUtils.setProjectVariable(self.project, 'remote_base_dir', self.remote_base_dir)
-                    self.remote_dir = data['remote_dir']
-                    self.awaiting_ssh_response = False
-                    self.ssh_prompt_container.setVisible(False)
-                    self.ssh_response_input.clear()
-                    self.login_button.setVisible(False)
-                    self.setup_status_label.setVisible(False)
-                    self.labeling_section.setVisible(True)
+        hint = (f'GeoLABEL makes the project folder, geolabel_{self.project.baseName()}, in it. Double-click a folder to open it, then choose it '
+                '(or select a folder in it). New folder makes one in the folder shown.')
 
-                QApplication.processEvents()
+        try: # opens at the typed folder, or its nearest parent that exists
+            folder = remoteraster.browse_for_folder(self.panel, self.ssh_response_input.text().strip(), 'Choose the base directory', hint, BROWSER_STYLES)
+        except Exception as e:
+            status_label = getattr(self, 'ssh_status_label', self.hpc_status_label)
+            status_label.setText(f'The remote file browser could not open: {e}')
+            status_label.setVisible(True)
+            return
+
+        if folder and self.awaiting_remote_base_dir and not self.is_unloaded: # not if the login was cancelled meanwhile
+            self.ssh_response_input.setText(folder)
+            self.ssh_response_input.setFocus()
 
     def _zoom_to_first_tiff(self):
         layers = self.project.mapLayers()
 
         for layer in layers.values():
-            if isinstance(layer, QgsRasterLayer) and layer.source().lower().endswith(('.tif', '.tiff')):
+            if _is_site_tiff(layer) and layer.isValid():
                 canvas = self.interface.mapCanvas()
                 canvas.setExtent(layer.extent())
                 canvas.refresh()
                 break
+
+    def _zoom_to_tiff_layers(self, tiff_layers):
+        """Zooms the map to the combined footprint of TIFF layers (not their tile layers, whose extent is the whole world)."""
+
+        canvas = self.interface.mapCanvas()
+        extent = QgsRectangle()
+        extent.setMinimal()
+
+        for layer in tiff_layers:
+            if layer is not None and layer.isValid():
+                extent.combineExtentWith(canvas.mapSettings().layerExtentToOutputExtent(layer, layer.extent()))
+
+        if not extent.isEmpty():
+            canvas.setExtent(extent)
+            canvas.refresh()
 
     def _start_labeling(self):
         self.start_labeling_button.setVisible(False)
@@ -2330,45 +3047,14 @@ class GeoLABEL:
             self.progress_label.setText('Calculating statistics...')
             self.progress_label.setVisible(True)
             QApplication.processEvents()
-            modality_statistics = {}
+            tiffs = [{'path': self._raster_path(tiff_source), 'modality': tiff_data['modality'], 'selected_bands': tiff_data['selected_bands']}
+                     for site in self.metadata for tiff_source, tiff_data in self.metadata[site]['tiffs'].items()]
+            statistics = self._run_raster_op('compute_statistics', {'tiffs': tiffs}, progress_bar=self.progress_bar if self.labeling_section.isVisible() else self.setup_progress_bar)
 
-            for site in self.metadata:
-                for tiff_source, tiff_data in self.metadata[site]['tiffs'].items():
-                    modality = tiff_data['modality']
-                    selected_bands = tiff_data['selected_bands']
+            if statistics is None:
+                return False
 
-                    if modality not in modality_statistics:
-                        modality_statistics[modality] = {'sum': np.zeros(len(selected_bands), dtype=np.float64),
-                                                         'sum_of_squares': np.zeros(len(selected_bands), dtype=np.float64),
-                                                         'count': np.zeros(len(selected_bands), dtype=np.int64),
-                                                         'min': np.full(len(selected_bands), np.inf, dtype=np.float64),
-                                                         'max': np.full(len(selected_bands), -np.inf, dtype=np.float64)}
-
-                    with rasterio.open(tiff_source) as src:
-                        for _, window in src.block_windows(1):
-                            block_data = src.read(selected_bands, window=window, masked=True)
-
-                            for band_idx, band_data in enumerate(block_data):
-                                valid_pixels = band_data.compressed().astype(np.float64)
-
-                                if valid_pixels.size > 0:
-                                    modality_statistics[modality]['sum'][band_idx] += valid_pixels.sum()
-                                    modality_statistics[modality]['sum_of_squares'][band_idx] += (valid_pixels ** 2).sum()
-                                    modality_statistics[modality]['count'][band_idx] += valid_pixels.size
-                                    modality_statistics[modality]['min'][band_idx] = min(modality_statistics[modality]['min'][band_idx], valid_pixels.min())
-                                    modality_statistics[modality]['max'][band_idx] = max(modality_statistics[modality]['max'][band_idx], valid_pixels.max())
-
-            self.statistics = {}
-
-            for modality, statistics in modality_statistics.items():
-                count = statistics['count']
-                means = statistics['sum'] / count
-                stds = np.sqrt(statistics['sum_of_squares'] / count - means ** 2)
-                mins = statistics['min']
-                maxs = statistics['max']
-
-                self.statistics[modality] = {'means': means.tolist(), 'stds': stds.tolist(), 'mins': mins.tolist(), 'maxs': maxs.tolist()}
-
+            self.statistics = statistics
             QgsMessageLog.logMessage(f'Statistics calculated: {self.statistics}', 'GeoLABEL', Qgis.Info)
             QApplication.processEvents()
             QgsExpressionContextUtils.setProjectVariable(self.project, 'statistics', json.dumps(self.statistics))
@@ -2378,14 +3064,21 @@ class GeoLABEL:
 
             self.progress_label.setVisible(False)
 
-    def _start_server(self, server_type):
-        server.stop_server(server_type)
+        return True
+
+    def _write_metadata_json(self):
         self._save_metadata()
 
         metadata = json.loads(QgsExpressionContextUtils.projectScope(self.project).variable('metadata'))
 
         with open(os.path.join(self.project_folder, 'metadata.json'), 'w') as f:
             json.dump(metadata, f, indent=4)
+
+    def _start_server(self, server_type):
+        if server_type != 'ssh': # a running SSH gateway may hold the HPC session that streams remote TIFFs, so it is reused
+            server.stop_server(server_type)
+
+        self._write_metadata_json()
 
         use_setup_ui = not self.labeling_section.isVisible()
         status_label = self.setup_status_label if use_setup_ui else self.progress_label
@@ -2421,7 +3114,22 @@ class GeoLABEL:
                 QgsMessageLog.logMessage(msg, 'GeoLABEL', Qgis.Critical)
                 return False
 
-        ok, msg = server.start_server(server_type)
+        env, hosting = {'GEOLABEL_TOKEN': self.server_token}, None
+
+        if server_type == 'ssh':
+            remoteraster = self._remoteraster()
+
+            if remoteraster is not None and not server.is_server_running('ssh'): # RemoteRaster's gateway is mounted in this one, sharing its connection
+                hosting = remoteraster.prepare_hosting(self.remoteraster_token)
+                env.update(hosting or {})
+
+        ok, msg = server.start_server(server_type, env=env)
+
+        if ok and hosting:
+            url = f'http://127.0.0.1:{server.SERVERS["ssh"]["port"]}/remoteraster'
+            self._remoteraster().use_hosted_gateway(url)
+            self.remoteraster_hosting = (url, hosting['REMOTERASTER_TOKEN'], hosting['REMOTERASTER_TILE_PORT'])
+            self.hosting_timer.start()
 
         if not ok:
             status_label.setText(f'{server_type} server failed: {msg}')
@@ -2437,6 +3145,11 @@ class GeoLABEL:
             self.progress_label.setText(f'Progress: Batch {self.current_batch+1}/{self.num_batches}, Patch {self._get_num_patches_labeled()+1}/{self.num_patches}')
 
         return True
+
+    def _server_headers(self):
+        """The header with this session's token, which GeoLABEL's own servers require (see request_check.py)."""
+
+        return {SERVER_TOKEN_HEADER: self.server_token}
 
     def _check_local_server_running(self):
         try:
@@ -2512,14 +3225,16 @@ class GeoLABEL:
             for tiff_source in self.metadata[site]['tiffs']:
                 volumes.add(os.path.dirname(tiff_source))
 
-        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel', '-p', '8000:8000']
+        # Published on this computer only (127.0.0.1), not on its network; the token comes from the environment, not the command, which any
+        # user of this computer can see
+        docker_run_command = [self.docker_path, 'run', '-d', '--name', 'geolabel', '-p', '127.0.0.1:8000:8000', '-e', 'GEOLABEL_TOKEN']
 
         for volume in volumes:
             docker_run_command.extend(['-v', f'{volume}:{volume}'])
 
         docker_run_command.append('geolabel')
 
-        result = subprocess.run(docker_run_command, capture_output=True, text=True, check=True)
+        result = subprocess.run(docker_run_command, capture_output=True, text=True, check=True, env={**self._docker_env(), 'GEOLABEL_TOKEN': self.server_token})
         QgsMessageLog.logMessage(f'Docker container started with ID {result.stdout.strip()}', 'GeoLABEL', Qgis.Info)
         online = False
 
@@ -2552,7 +3267,7 @@ class GeoLABEL:
         if hasattr(self, 'modality_performance'):
             post_dict['modality_performance'] = self.modality_performance
 
-        response = requests.post(f'http://localhost:8000/setup', json=post_dict)
+        requests.post('http://localhost:8000/setup', json=post_dict, headers=self._server_headers())
 
     def _stop_geolabel_container(self):
         docker_running, error = self._check_docker_running()
@@ -2582,7 +3297,7 @@ class GeoLABEL:
                 post_dict['unlabeled_patch_ranks'] = unlabeled_patch_ranks
 
             self.advance_label.setVisible(False)
-            response = requests.post(f'http://localhost:8000/get_batch', json=post_dict, stream=True)
+            response = requests.post('http://localhost:8000/get_batch', json=post_dict, headers=self._server_headers(), stream=True)
 
             for line in response.iter_lines():
                 if line:
@@ -2681,7 +3396,7 @@ class GeoLABEL:
             domain_knowledge_modality_tiff_source = next(tiff_source for tiff_source, data in self.metadata[site]['tiffs'].items() if data['modality'] == self.domain_knowledge_modality_dropdown.currentText())
             band = self.metadata[site]['tiffs'][domain_knowledge_modality_tiff_source]['selected_bands'][0]
 
-            with rasterio.open(domain_knowledge_modality_tiff_source) as tiff:
+            with self._gdal_env(), rasterio.open(self._readable_source(site, domain_knowledge_modality_tiff_source)) as tiff:
                 window = from_bounds(patch_extent.xMinimum(), patch_extent.yMinimum(), patch_extent.xMaximum(), patch_extent.yMaximum(), tiff.transform).intersection(Window(0, 0, tiff.width, tiff.height)).round_offsets().round_lengths()
                 patch_has_valid_domain_knowledge_modality_pixels = bool(tiff.read(band, window=window, masked=True).count() > 0)
 
@@ -2700,9 +3415,10 @@ class GeoLABEL:
         elif self.current_batch_patch_ids:
             if self.active_learning_strategy in ['Uncertainty', 'Certainty', 'MultimodAL']:
                 self.advance_label.setVisible(False)
-                response = requests.post(f'http://localhost:8000/train',
+                response = requests.post('http://localhost:8000/train',
                                          json={'patch_labels': self.patch_labels,
                                                'current_batch_patch_ids': self.current_batch_patch_ids},
+                                         headers=self._server_headers(),
                                          stream=True)
 
                 for line in response.iter_lines():
@@ -2847,22 +3563,6 @@ class GeoLABEL:
 
         return base64.b64encode(bytes(buf.data())).decode('ascii')
 
-    def _save_sam_debug_png(self, rgb, col, row, out_path):
-        """Save the exact RGB sent to SAM with the prompt point marked."""
-        rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
-        h, w, _ = rgb.shape
-        qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
-        painter = QPainter(qimg)
-        painter.setPen(QPen(QColor(255, 0, 255), 2))
-        r = 6
-        x, y = int(round(col)), int(round(row))
-        painter.drawEllipse(x - r, y - r, 2 * r, 2 * r)
-        painter.drawLine(x - r - 2, y, x + r + 2, y)
-        painter.drawLine(x, y - r - 2, x, y + r + 2)
-        painter.end()
-        qimg.save(out_path, 'PNG')
-        QgsMessageLog.logMessage(f'SAM debug PNG saved: {out_path} (point col={x}, row={y})', 'GeoLABEL', Qgis.Info)
-
     def _create_segmentation_layer(self, site, features):
         """Write segmentations GeoJSON from a memory layer that already has features."""
         site_folder = os.path.join(self.project_folder, site)
@@ -2927,7 +3627,7 @@ class GeoLABEL:
         feature = self.site_patch_layers[site].getFeature(self.patch_id_to_fid[self.current_segmentation_patch_id])
         patch_extent = feature.geometry().boundingBox()
 
-        with rasterio.open(tiff_source) as tiff:
+        with self._gdal_env(), rasterio.open(self._readable_source(site, tiff_source)) as tiff:
             window = from_bounds(patch_extent.xMinimum() - float(self.patch_size), patch_extent.yMinimum() - float(self.patch_size), patch_extent.xMaximum() + float(self.patch_size), patch_extent.yMaximum() + float(self.patch_size), tiff.transform).intersection(Window(0, 0, tiff.width, tiff.height)).round_offsets().round_lengths()
             data = tiff.read(bands, window=window, masked=True)
             transform = tiff.window_transform(window)
@@ -2965,7 +3665,7 @@ class GeoLABEL:
             domain_knowledge_modality_tiff_source = next(tiff_source for tiff_source, data in self.metadata[site]['tiffs'].items() if data['modality'] == self.domain_knowledge_modality_dropdown.currentText())
             band = self.metadata[site]['tiffs'][domain_knowledge_modality_tiff_source]['selected_bands'][0]
 
-            with rasterio.open(domain_knowledge_modality_tiff_source) as tiff:
+            with self._gdal_env(), rasterio.open(self._readable_source(site, domain_knowledge_modality_tiff_source)) as tiff:
                 window = from_bounds(patch_extent.xMinimum(), patch_extent.yMinimum(), patch_extent.xMaximum(), patch_extent.yMaximum(), tiff.transform).intersection(Window(0, 0, tiff.width, tiff.height)).round_offsets().round_lengths()
                 patch_domain_knowledge_modality_data = tiff.read(band, window=window, masked=True)
                 pixel = int(np.ma.argmax(patch_domain_knowledge_modality_data) if self.domain_knowledge_direction_dropdown.currentText() == 'high' else np.ma.argmin(patch_domain_knowledge_modality_data))
@@ -2976,10 +3676,9 @@ class GeoLABEL:
         row, col = rasterio.transform.rowcol(transform, self.segmentation_prompt_point.x(), self.segmentation_prompt_point.y())
         point = [float(col), float(row)]
         QgsMessageLog.logMessage(f'Point: {point}', 'GeoLABEL', Qgis.Info)
-        # debug_path = os.path.join(self.project_folder, site, f'sam_debug_patch{self.current_segmentation_patch_id}.png')
-        # self._save_sam_debug_png(rgb, col, row, debug_path)
         response = requests.post('http://localhost:8000/segment',
                                  json={'image': image_base64, 'point': point},
+                                 headers=self._server_headers(),
                                  timeout=120)
 
         if not response.ok:
@@ -3089,7 +3788,7 @@ class GeoLABEL:
 
     def _classify_all_patches(self):
         self.classify_button.setEnabled(False)
-        response = requests.post('http://localhost:8000/classify', json={'patch_labels': self.patch_labels, 'current_batch_patch_ids': self.current_batch_patch_ids}, stream=True)
+        response = requests.post('http://localhost:8000/classify', json={'patch_labels': self.patch_labels, 'current_batch_patch_ids': self.current_batch_patch_ids}, headers=self._server_headers(), stream=True)
 
         for line in response.iter_lines():
             if line:
@@ -3145,24 +3844,107 @@ class GeoLABEL:
         self.classify_button.setEnabled(True)
         QgsMessageLog.logMessage(f'Wrote predictions for {len(predictions)} unlabeled patches', 'GeoLABEL', Qgis.Info)
 
+    def _cancel_remote_jobs(self):
+        """
+        Asks the SSH gateway to cancel this session's Slurm jobs (the labeling backend job, if any, and the tile server job) and close the SSH connection.
+        Called whenever the gateway is about to stop (plugin reload, project closed, QGIS quit), not only when there is a backend job: the tile server job runs on its own.
+        """
+
+        try:
+            result = requests.post('http://localhost:9000/ssh_cancel', json={'job_id': getattr(self, 'job_id', None)}, headers=self._server_headers(), timeout=10).json()
+            QgsMessageLog.logMessage(f'Cancelled the remote jobs: {result}', 'GeoLABEL', Qgis.Info)
+        except requests.ConnectionError: # the gateway isn't running, so there is nothing to cancel
+            pass
+        except Exception as e:
+            QgsMessageLog.logMessage(f'Could not cancel the remote jobs: {e}', 'GeoLABEL', Qgis.Warning)
+
+        self.job_id = None
+        self._call_remoteraster('host_disconnected') # the gateway cancelled RemoteRaster's jobs too, before closing the connection
+
+    def _remoteraster(self):
+        """
+        The RemoteRaster plugin, if it's installed and loaded and can show GeoLABEL's remote TIFFs (a version with add_rasters); otherwise None.
+        GeoLABEL listens for its logins (_on_remote_layers_ready): asked each time, as RemoteRaster may have been reloaded, which forgets listeners.
+        """
+
+        plugin = qgis.utils.plugins.get('remoteraster')
+
+        if not hasattr(plugin, 'add_rasters'):
+            return None
+
+        if not self.is_unloaded:
+            plugin.listen_for_connection(self._on_remote_layers_ready)
+            self._keep_remoteraster_hosted(plugin)
+
+        return plugin
+
+    def _keep_remoteraster_hosted(self, plugin):
+        """
+        While GeoLABEL's gateway hosts RemoteRaster's, makes sure RemoteRaster still uses it: reloading RemoteRaster on its own (e.g. after an
+        update) starts it detached, so it would ignore GeoLABEL's login and offer one of its own. Checked whenever GeoLABEL calls RemoteRaster
+        (see _remoteraster), and every 2 s (hosting_timer) for a reload while nothing calls it. If GeoLABEL is logged in, RemoteRaster then logs in
+        through it, reopening its layers.
+        """
+
+        if self.remoteraster_hosting is None or not hasattr(plugin, 'rejoin_hosted_gateway') or not server.is_server_running('ssh'):
+            return
+
+        try:
+            rejoined = plugin.rejoin_hosted_gateway(*self.remoteraster_hosting)
+        except Exception as e:
+            QgsMessageLog.logMessage(f'RemoteRaster could not use GeoLABEL\'s gateway again: {e}', 'GeoLABEL', Qgis.Warning)
+            return
+
+        if rejoined:
+            QgsMessageLog.logMessage('RemoteRaster was reloaded: it uses GeoLABEL\'s gateway again', 'GeoLABEL', Qgis.Info)
+
+            if self._hpc_connected():
+                QTimer.singleShot(0, lambda: self._call_remoteraster('host_connected'))
+
+    def _remoteraster_or_raise(self):
+        plugin = self._remoteraster()
+
+        if plugin is None:
+            raise RuntimeError('the RemoteRaster plugin is not installed or not enabled')
+
+        return plugin
+
+    def _call_remoteraster(self, method):
+        """Tells RemoteRaster about GeoLABEL's connection (host_connected, host_disconnected, leave_hosted_gateway); a failure there doesn't stop GeoLABEL."""
+
+        remoteraster = self._remoteraster()
+
+        if remoteraster is None:
+            return
+
+        try:
+            getattr(remoteraster, method)()
+        except Exception as e:
+            QgsMessageLog.logMessage(f'RemoteRaster\'s {method} failed: {e}', 'GeoLABEL', Qgis.Warning)
+
+    def _stop_ssh_gateway(self):
+        """Stops the SSH gateway; RemoteRaster, if it uses the gateway, goes back to its own first."""
+
+        self.remoteraster_hosting = None # first, so _remoteraster doesn't have RemoteRaster use it again
+        self.hosting_timer.stop()
+        self._call_remoteraster('leave_hosted_gateway')
+        server.stop_server('ssh')
+
     def _cancel_remote_job_on_quit(self):
         try:
-            if getattr(self, 'job_id', None):
-                result = requests.post(
-                    'http://localhost:9000/ssh_cancel',
-                    json={'job_id': self.job_id},
-                    timeout=10,
-                ).json()
-                QgsMessageLog.logMessage(f'Quit cancel job {self.job_id}: {result}', 'GeoLABEL', Qgis.Info)
-                self.job_id = None
-        except Exception as e:
-            QgsMessageLog.logMessage(f'Quit cancel failed: {e}', 'GeoLABEL', Qgis.Warning)
+            self._cancel_remote_jobs()
         finally:
             try:
                 server.stop_server('backend')
-                server.stop_server('ssh')
+                self._stop_ssh_gateway()
             except Exception:
                 pass
+
+    def _on_reset_clicked(self):
+        """Reloads the plugin, like the Plugin Reloader's button: unload() cancels the remote jobs and stops the servers, then a fresh instance starts."""
+
+        package = __name__.split('.')[0] # the plugin's folder name, e.g. geolabel
+        QTimer.singleShot(0, lambda: qgis.utils.reloadPlugin(package)) # after this click returns: reloading deletes this panel and its button
 
     def unload(self): # called when the plugin is disabled, reloaded, or uninstalled
         self.is_unloaded = True
@@ -3175,9 +3957,10 @@ class GeoLABEL:
         self._on_plugin_reloaded()
 
         QApplication.instance().aboutToQuit.disconnect(self._cancel_remote_job_on_quit)
+        remoteraster = qgis.utils.plugins.get('remoteraster')
 
-        # tree_model = self.interface.layerTreeView().layerTreeModel()
-        # tree_model.dataChanged.disconnect(self._on_tree_data_changed)
+        if hasattr(remoteraster, 'stop_listening'): # this instance's handler would otherwise run after it's gone
+            remoteraster.stop_listening(self._on_remote_layers_ready)
 
         if hasattr(self, 'panel') and self.panel:
             self.interface.removeDockWidget(self.panel) # removes the panel from the interface
@@ -3213,19 +3996,10 @@ class GeoLABEL:
             self._save_metadata()
 
         try:
-            if getattr(self, 'job_id', None):
-                result = requests.post(
-                    'http://localhost:9000/ssh_cancel',
-                    json={'job_id': self.job_id},
-                    timeout=10,
-                ).json()
-                QgsMessageLog.logMessage(f'Cancel job {self.job_id}: {result}', 'GeoLABEL', Qgis.Info)
-                self.job_id = None
-        except Exception as e:
-            QgsMessageLog.logMessage(f'Could not cancel job: {e}', 'GeoLABEL', Qgis.Warning)
+            self._cancel_remote_jobs()
         finally:
             server.stop_server('backend')
-            server.stop_server('ssh')
+            self._stop_ssh_gateway()
 
         if was_open_project and self.mode in ['Docker', 'Remote']:
             self._stop_geolabel_container() # ensures any running GeoLABEL docker containers are stopped when the plugin is unloaded to free up system resources
@@ -3314,3 +4088,8 @@ class GeoLABEL:
         self.remote_base_dir = None
         self.remote_dir = None
         self.job_id = None
+
+        # Remote TIFFs belong to the previous project (e.g. "This project has N TIFF(s) on the HPC")
+        self.hpc_load_label.setText('')
+        self.hpc_load_label.setVisible(False)
+        self.zoom_when_remote_ready = False

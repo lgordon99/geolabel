@@ -5,7 +5,6 @@ from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 from torch.utils.data import Dataset
 import json
-import math
 import numpy as np
 import rasterio
 

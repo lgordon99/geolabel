@@ -57,26 +57,30 @@
           </li>
           <li>
             <h3>Link it into the QGIS plugins folder</h3>
-            <p>Open a terminal (Terminal on macOS and Linux, PowerShell on Windows). Replace <code>&lt;PATH_TO_GEOLABEL&gt;</code> with the path to the GeoLABEL code before running the commands below:</p>
+            <p>Open a terminal (Terminal on macOS and Linux, PowerShell on Windows). Replace <code>PATH_TO_GEOLABEL</code> with the path to the GeoLABEL code, absolute or relative to your current folder, before running the commands below. Write <code>$HOME/...</code> rather than <code>~/...</code>, since <code>~</code> isn't expanded inside quotes.</p>
+            <p>The commands turn the path into an absolute one first: a link stores its target as typed, and a relative one would be read from the plugins folder, giving a broken link. A path that doesn't exist stops the commands before a link is made. Running them again, e.g. after downloading the code to a new folder, replaces an existing link; after a <code>git pull</code> in the same folder, nothing needs relinking.</p>
 
             <div class="os-blocks">
               <div class="os-block">
                 <h4>macOS</h4>
                 <pre class="code-block"><code>if [ -d "$HOME/Library/Application Support/QGIS/QGIS4" ]; then qgisDir=QGIS4; else qgisDir=QGIS3; fi
 mkdir -p "$HOME/Library/Application Support/QGIS/$qgisDir/profiles/default/python/plugins"
-ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/Library/Application Support/QGIS/$qgisDir/profiles/default/python/plugins/geolabel"</code></pre>
+target="$(cd "PATH_TO_GEOLABEL" &amp;&amp; pwd)" &amp;&amp; ln -sfn "$target" "$HOME/Library/Application Support/QGIS/$qgisDir/profiles/default/python/plugins/geolabel"</code></pre>
               </div>
               <div class="os-block">
                 <h4>Linux</h4>
                 <pre class="code-block"><code>if [ -d "$HOME/.local/share/QGIS/QGIS4" ]; then qgisDir=QGIS4; else qgisDir=QGIS3; fi
 mkdir -p "$HOME/.local/share/QGIS/$qgisDir/profiles/default/python/plugins"
-ln -s &lt;PATH_TO_GEOLABEL&gt; "$HOME/.local/share/QGIS/$qgisDir/profiles/default/python/plugins/geolabel"</code></pre>
+target="$(cd "PATH_TO_GEOLABEL" &amp;&amp; pwd)" &amp;&amp; ln -sfn "$target" "$HOME/.local/share/QGIS/$qgisDir/profiles/default/python/plugins/geolabel"</code></pre>
               </div>
               <div class="os-block">
                 <h4>Windows</h4>
                 <pre class="code-block"><code>$qgisDir = if (Test-Path "$env:APPDATA\QGIS\QGIS4") { "QGIS4" } else { "QGIS3" }
 New-Item -ItemType Directory -Force -Path "$env:APPDATA\QGIS\$qgisDir\profiles\default\python\plugins"
-New-Item -ItemType Junction -Path "$env:APPDATA\QGIS\$qgisDir\profiles\default\python\plugins\geolabel" -Target "&lt;PATH_TO_GEOLABEL&gt;"</code></pre>
+$link = "$env:APPDATA\QGIS\$qgisDir\profiles\default\python\plugins\geolabel"
+$target = (Resolve-Path "PATH_TO_GEOLABEL" -ErrorAction Stop).Path
+if (Test-Path $link) { (Get-Item $link).Delete() }
+New-Item -ItemType Junction -Path $link -Target $target</code></pre>
               </div>
             </div>
           </li>

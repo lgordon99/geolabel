@@ -7,30 +7,42 @@ from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import Callback
 from matplotlib import cm
 from model import Model
-from PIL import Image, ImageDraw
+from PIL import Image
 from rasterio import features
+from request_check import RequestCheck
 from sam2.sam2_image_predictor import SAM2ImagePredictor
 from scipy import ndimage
 from scipy.ndimage import binary_fill_holes
 from torch.utils.data import DataLoader, default_collate, Subset
 import base64
-import concurrent.futures
 import json
 import numpy as np
+import os
 import random
-import requests
-import subprocess
 import sys
 import threading
-import time
 import torch
-import traceback
 import queue
 
 # GLOBAL #
 sys.stdout.reconfigure(line_buffering=True)
 torch.set_float32_matmul_precision('high')
 app = FastAPI()
+TOKEN_FILE = '.backend_token' # on the cluster: the session's token, written beside this file by the gateway, readable only by the user
+
+def session_token():
+    """The plugin's token for this session (see request_check.py): from the environment when run locally or in Docker, else from TOKEN_FILE; '' if neither."""
+
+    if os.environ.get('GEOLABEL_TOKEN'):
+        return os.environ['GEOLABEL_TOKEN']
+
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), TOKEN_FILE)) as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+app.add_middleware(RequestCheck, token=session_token()) # without a token, every request but / is refused
 DEVICE = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
 modality_num_bands = None
 datamodule = None
@@ -229,13 +241,9 @@ async def train(request: Request):
 
 @app.post('/classify')
 async def classify(request: Request):
-    global model
-
     data = await request.json()
 
     async def stream():
-        global model
-
         async for msg in run_train(data):
             yield msg if isinstance(msg, str) else json.dumps(msg) + '\n'
 
